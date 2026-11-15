@@ -244,7 +244,7 @@ struct TaskDetail: View {
                 } else {
                     FridayMobileComposer(
                         message: $message,
-                        placeholder: task.active ? "补充要求，或告诉 Friday 更多背景…" : "基于这个结果，接着做什么？",
+                        placeholder: task.active ? "补充要求，或告诉 Friday 更多背景…" : "",
                         sending: sending,
                         disabled: sending || !store.connected || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || task.status == "queued",
                         send: sendMessage
@@ -345,6 +345,13 @@ struct TaskDetail: View {
                 .coordinateSpace(name: "task-transcript")
                 #if os(iOS)
                 .modifier(FridayHiddenTopScrollEdge())
+                #else
+                .overlay(alignment: .top) {
+                    if !task.localAgent {
+                        LinearGradient(colors: [FridayTheme.conversationCanvas, FridayTheme.conversationCanvas.opacity(0)], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 40).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 #endif
                 .scrollPosition(id: Binding(get: { scrollTracking.anchor }, set: { scrollTracking.anchor = $0 }), anchor: .top)
                 #if os(iOS)
@@ -754,8 +761,10 @@ private struct FloatingComposer: View {
         .clipped().opacity(expanded ? 1 : 0)
         .disabled(!expanded).allowsHitTesting(expanded).accessibilityHidden(!expanded)
         .background {
-            FridayWindowBackground(configuresWindow: false)
-                .clipShape(RoundedRectangle(cornerRadius: 22))
+            RoundedRectangle(cornerRadius: 22)
+                .fill(FridayTheme.surface)
+                .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
         }
         .overlay {
             if !expanded {
@@ -791,7 +800,7 @@ private struct FloatingComposer: View {
 
     private var expandedContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField(friday: active ? "补充要求，或告诉 Friday 更多背景…" : "基于这个结果，接着做什么？", text: $message, axis: .vertical)
+            TextField(friday: active ? "补充要求，或告诉 Friday 更多背景…" : "", text: $message, axis: .vertical)
                 .font(reading.bodyFont).lineLimit(2...5).textFieldStyle(.plain)
                 .focused($focused).accessibilityLabel(Text(friday: "补充要求"))
                 .onChatSubmit { if !disabled { send() } }

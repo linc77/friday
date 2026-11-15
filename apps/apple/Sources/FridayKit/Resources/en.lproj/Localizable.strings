@@ -50,7 +50,6 @@
 "在主机上管理设备" = "Manage devices on the host";
 "在主机的“设备管理”中生成。" = "Generate a code in Devices on the host.";
 "在另一台设备输入主机 HTTPS 地址与一次性配对码。" = "Enter the host HTTPS address and a one-time code on the other device.";
-"基于这个结果，接着做什么？" = "What would you like to do with this result?";
 "处理上方请求后，任务会继续推进。" = "Work will continue after you respond to the request above.";
 "外观" = "Appearance";
 "密钥仅保存在主机上。" = "The key is stored only on your host.";
