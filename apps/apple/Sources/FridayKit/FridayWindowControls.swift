@@ -2,7 +2,7 @@
 import AppKit
 import SwiftUI
 
-/// An explicit drag target for the top gutter of the borderless main window.
+/// A transparent drag target over the top of the main window's content.
 struct FridayWindowDragRegion: NSViewRepresentable {
     func makeNSView(context: Context) -> FridayWindowDragView { FridayWindowDragView() }
     func updateNSView(_ view: FridayWindowDragView, context: Context) {}
@@ -10,6 +10,17 @@ struct FridayWindowDragRegion: NSViewRepresentable {
 
 final class FridayWindowDragView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        // This overlay owns dragging even when selectable text is underneath.
+        if !visibleRect.isEmpty { addCursorRect(visibleRect, cursor: .arrow) }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.invalidateCursorRects(for: self)
+    }
 
     override func mouseDown(with event: NSEvent) {
         guard let window, !window.styleMask.contains(.fullScreen) else { return }

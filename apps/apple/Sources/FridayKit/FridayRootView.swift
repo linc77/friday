@@ -76,14 +76,12 @@ public struct FridayRootView: View {
                 .padding([.top, .trailing, .bottom], FridayTheme.windowEdgeInset)
             }
             .overlay(alignment: .top) {
-                if #available(macOS 15.0, *) {
-                    // The material is hit-test transparent; give its top gutter
-                    // a native drag target without covering the pane controls.
-                    FridayWindowDragRegion()
-                        .frame(height: FridayTheme.windowEdgeInset)
-                        .padding(.leading, FridayTheme.sidebarWidth)
-                        .accessibilityHidden(true)
-                }
+                // Overlay the drag target without reserving layout space:
+                // transcript content continues underneath it to the top edge.
+                FridayWindowDragRegion()
+                    .frame(height: FridayTheme.windowDragHeight)
+                    .padding(.leading, FridayTheme.sidebarWidth)
+                    .accessibilityHidden(true)
             }
             // The traffic lights sit over the rail; content reaches the top window edge.
             .ignoresSafeArea(.container, edges: .top)

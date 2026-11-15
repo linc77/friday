@@ -41,6 +41,7 @@ enum FridayTheme {
     static let trafficLightSpacing: CGFloat = 4
     static let sidebarTopInset: CGFloat = 40
     static let windowEdgeInset: CGFloat = 5
+    static let windowDragHeight: CGFloat = 44
     static let sidebarButtonSize: CGFloat = 32
     static let sidebarIconSize: CGFloat = 17
     static let sidebarCornerRadius: CGFloat = 8

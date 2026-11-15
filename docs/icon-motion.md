@@ -58,6 +58,7 @@
 - 复用 `fridayInteractiveCursor()` 和共用按钮样式；无自定义样式的按钮由窗口根视图的默认按钮样式统一处理，保留原生外观与键盘行为。不要把小手光标设置到整页或包含输入框的容器上。
 - 显式使用 `.plain`、`.bordered`、`.borderedProminent` 等按钮样式时也须补齐小手；光标修饰器放在 `.disabled(...)` 之前。普通折叠区域复用 `fridayDisclosureCursor()`，只为可点击标题设置小手，展开的输入框、文本和子控件各自保留正确光标。
 - 禁用控件与静态区域不显示小手；文字编辑保留 I-beam，窗口缩放等系统操作保留原生光标。离开、滚动或移除控件后由系统恢复光标，不使用全局光标推入／弹出。
+- 主窗口顶部透明拖动区域使用系统箭头光标，即使下方是可选文字也不显示 I-beam；由拖动视图自身的 AppKit cursor rect 管理，不增加顶部留白或移动内容。
 - macOS 所有 SwiftUI 控件统一使用 `fridayInteractiveCursor()`：macOS 15 及以上只由原生 `pointerStyle(.link)` 管理，macOS 14 只用 AppKit cursor rect 兼容。不得为侧栏或开关叠加另一套光标覆盖层，不得在 `mouseEntered`、`mouseMoved` 或 `onHover` 中反复调用 `NSCursor.set/push/pop` 与系统争抢光标。`activeAlways` 不支持 `cursorUpdate`，不得组合使用。禁用状态、离开、滚动和移除后的光标恢复交由系统处理；光标变化不触发图标动画。
 
 ## 已确认的模块导航约定
