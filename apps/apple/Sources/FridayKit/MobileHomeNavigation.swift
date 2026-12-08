@@ -21,8 +21,10 @@ extension EnvironmentValues {
 }
 
 extension View {
+    /// Marks a root tab screen so floating composers respect native tab bar chrome
+    /// (vertical edge rail on iPhone Duo folded/unfolded landscape, horizontal bar on portrait).
     func fridayMobileHomeNavigation(hasComposer: Bool = true) -> some View {
-        modifier(FridayMobileHomeNavigation(hasComposer: hasComposer))
+        modifier(FridayMobileHomeNavigation())
     }
 
     func fridayMobileBottomBar<Bar: View>(@ViewBuilder content: () -> Bar) -> some View {
@@ -31,19 +33,9 @@ extension View {
 }
 
 private struct FridayMobileHomeNavigation: ViewModifier {
-    let hasComposer: Bool
-    @Environment(\.fridayMobileKeyboardVisible) private var keyboardVisible
-
     func body(content: Content) -> some View {
         content
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !hasComposer, !keyboardVisible {
-                    FridayMobileComposerDock(showsComposer: false) { EmptyView() }
-                }
-            }
             .environment(\.fridayMobileHome, true)
-            .toolbar(.hidden, for: .tabBar)
-            .ignoresSafeArea(.container, edges: .bottom)
     }
 }
 #endif

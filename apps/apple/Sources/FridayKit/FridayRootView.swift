@@ -45,6 +45,11 @@ public struct FridayRootView: View {
     #if os(iOS)
     @State private var mobileKeyboardVisible = false
     @State private var mobileModelChoice: TaskModelChoice?
+    @State private var chatSidebarVisible = true
+    @State private var showingChatSidebarSheet = false
+    @State private var taskSidebarVisible = true
+    @State private var settingsSidebarVisible = true
+    @State private var mobileSettingsSection: MobileSettingsSection = .connection
     #endif
     #if os(macOS)
     @State private var taskSidebarWidth: Double = 250
@@ -90,61 +95,34 @@ public struct FridayRootView: View {
             .toolbarBackground(.hidden, for: .windowToolbar)
             .frame(minWidth: 980, minHeight: 640)
             #else
-            TabView(selection: $mobileTab) {
-                NavigationStack {
-                    conversation
-                        .fridayMobileHomeNavigation()
-                        .navigationTitle("")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button(friday: "新对话", systemImage: "square.and.pencil", action: newTask)
-                            }
-                        }
-                }.tabItem { Label(friday: "对话", systemImage: "ellipsis.message") }.tag(0)
-
-                NavigationStack { inbox.fridayMobilePageTitle("笔记") }
-                    .tabItem { Label(friday: "笔记", systemImage: "scribble") }.tag(1)
-
-                NavigationStack(path: $mobileTaskPath) {
-                    tasksList.fridayMobilePageTitle("任务")
-                        .fridayMobileBottomBar { mobileTaskDock }
-                        .fridayMobileHomeNavigation()
-                        .navigationDestination(for: String.self) { id in TaskDetail(store: store, id: id, onOpenTask: openLocalTask).toolbar(.hidden, for: .tabBar) }
-                        .toolbar {
-                            if mobileTab == 2 {
-                                TaskSearchControl(store: store, openTask: openLocalTask)
-                            }
-                        }
-                        .sheet(isPresented: $choosingMobileWorkspace) { mobileNewTaskSheet }
-                }.tabItem { Label(friday: "任务", systemImage: "checklist") }.tag(2)
-
-                NavigationStack {
-                    List {
-                        connectionStatus
-                        if let error = store.error { Text(fridayString: error).font(.caption).foregroundStyle(.orange) }
-                        NavigationLink(friday: "Workspace") { ProjectsView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "记忆") { MemoriesView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink("Providers") { ProvidersView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "文字生成") { TextGenerationSettingsView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "Source Control") { SourceControlSettingsView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "项目脚本") { ProjectScriptsSettingsView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "通用") { GeneralSettingsView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "外观") { AppearanceSettingsView().toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "任务侧栏") { TaskSidebarSettingsView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "任务设置") { TaskBehaviorSettingsView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "已归档任务") { TaskArchivedTasks(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "连接与设备") { ConnectionView(store: store).toolbar(.hidden, for: .tabBar) }
-                        NavigationLink(friday: "健康与主动分享") { HealthSettingsView(store: store).toolbar(.hidden, for: .tabBar) }
-                    }
-
-                    .fridayMobileHomeNavigation(hasComposer: false)
-                    .navigationTitle(Text(friday: "我的 Friday"))
-                }.tabItem { Label(friday: "设置", systemImage: "gear") }.tag(3)
-
-            }
-            .toolbar(.hidden, for: .tabBar)
-            .modifier(FridayNavigationMotionHost(selection: mobileTab))
+            FridayMobileRootContent(
+                store: store,
+                mobileTab: $mobileTab,
+                mobileTaskPath: $mobileTaskPath,
+                selectedTask: $selectedTask,
+                workspaceScope: $workspaceScope,
+                draftProjectId: $draftProjectId,
+                taskDrafts: $taskDrafts,
+                choosingMobileWorkspace: $choosingMobileWorkspace,
+                selectedConversation: $selectedConversation,
+                startingConversation: $startingConversation,
+                mobileModelChoice: $mobileModelChoice,
+                chatSidebarVisible: $chatSidebarVisible,
+                showingChatSidebarSheet: $showingChatSidebarSheet,
+                taskSidebarVisible: $taskSidebarVisible,
+                settingsSidebarVisible: $settingsSidebarVisible,
+                mobileSettingsSection: $mobileSettingsSection,
+                conversation: { conversation },
+                inbox: { inbox },
+                tasksList: { tasksList },
+                mobileTaskDock: { mobileTaskDock },
+                mobileNewTaskSheet: { mobileNewTaskSheet },
+                connectionStatus: { connectionStatus },
+                newTask: newTask,
+                openConversation: openConversation,
+                openLocalTask: openLocalTask
+            )
+            .modifier(FridayMobileAdaptiveHost())
             .environment(\.fridayMobileTabSelection, $mobileTab)
             .environment(\.fridayMobileKeyboardVisible, mobileKeyboardVisible)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -155,6 +133,9 @@ public struct FridayRootView: View {
             }
             .onChange(of: mobileTab) { _, _ in
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+            .onChange(of: mobileTaskPath) { _, path in
+                if let last = path.last { selectedTask = last }
             }
             #endif
         }
@@ -321,7 +302,7 @@ public struct FridayRootView: View {
         #if os(macOS)
         navigation.section == .tasks ? selectedTask : nil
         #else
-        mobileTab == 2 ? mobileTaskPath.last : nil
+        mobileTab == 2 ? (mobileTaskPath.last ?? selectedTask) : nil
         #endif
     }
     private func archiveSelectedTask(_ id: String) {
@@ -523,6 +504,264 @@ private struct FridaySidebarButtonBody: View {
             .contentShape(RoundedRectangle(cornerRadius: FridayTheme.sidebarCornerRadius))
             .onHover { hovering = $0 }
             .fridayInteractiveCursor()
+    }
+}
+#else
+@MainActor
+private struct FridayMobileRootContent<Conversation: View, Inbox: View, TasksList: View, TaskDock: View, NewTaskSheet: View, ConnectionStatus: View>: View {
+    @Bindable var store: FridayStore
+    @Binding var mobileTab: Int
+    @Binding var mobileTaskPath: [String]
+    @Binding var selectedTask: String?
+    @Binding var workspaceScope: String?
+    @Binding var draftProjectId: String?
+    @Binding var taskDrafts: [String: AgentTaskDraft]
+    @Binding var choosingMobileWorkspace: Bool
+    @Binding var selectedConversation: String?
+    @Binding var startingConversation: Bool
+    @Binding var mobileModelChoice: TaskModelChoice?
+    @Binding var chatSidebarVisible: Bool
+    @Binding var showingChatSidebarSheet: Bool
+    @Binding var taskSidebarVisible: Bool
+    @Binding var settingsSidebarVisible: Bool
+    @Binding var mobileSettingsSection: MobileSettingsSection
+    @ViewBuilder let conversation: () -> Conversation
+    @ViewBuilder let inbox: () -> Inbox
+    @ViewBuilder let tasksList: () -> TasksList
+    @ViewBuilder let mobileTaskDock: () -> TaskDock
+    @ViewBuilder let mobileNewTaskSheet: () -> NewTaskSheet
+    @ViewBuilder let connectionStatus: () -> ConnectionStatus
+    let newTask: () -> Void
+    let openConversation: (String) -> Void
+    let openLocalTask: (String) -> Void
+
+    @Environment(\.fridayMobileLayout) private var layout
+
+    private var activeConversationID: String? {
+        selectedConversation ?? store.tasks.last(where: { $0.agent == "friday" })?.id
+    }
+
+    var body: some View {
+        tabContent
+            .modifier(FridayVerticalBarCompression())
+            .onChange(of: layout.isWideSplitLayout) { _, isWide in
+                if isWide {
+                    showingChatSidebarSheet = false
+                    choosingMobileWorkspace = false
+                }
+            }
+    }
+
+    private var tabContent: some View {
+        TabView(selection: $mobileTab) {
+            chatTab
+                .tabItem { Label(friday: "对话", systemImage: "ellipsis.message") }
+                .tag(0)
+
+            inbox()
+                .tabItem { Label(friday: "笔记", systemImage: "scribble") }
+                .tag(1)
+
+            tasksTab
+                .tabItem { Label(friday: "任务", systemImage: "checklist") }
+                .tag(2)
+
+            settingsTab
+                .tabItem { Label(friday: "设置", systemImage: "gear") }
+                .tag(3)
+        }
+    }
+
+    @ViewBuilder
+    private var chatTab: some View {
+        if layout.isWideSplitLayout {
+            FridayMobileSplitShell(sidebarVisible: chatSidebarVisible) {
+                MobileConversationSidebar(
+                    store: store,
+                    selectedID: activeConversationID,
+                    startingNew: startingConversation,
+                    isSheet: false,
+                    select: openConversation,
+                    createNew: newTask,
+                    dismiss: nil
+                )
+            } detail: {
+                chatNavigationStack
+            }
+        } else {
+            chatNavigationStack
+                .sheet(isPresented: $showingChatSidebarSheet) {
+                    NavigationStack {
+                        MobileConversationSidebar(
+                            store: store,
+                            selectedID: activeConversationID,
+                            startingNew: startingConversation,
+                            isSheet: true,
+                            select: openConversation,
+                            createNew: newTask,
+                            dismiss: { showingChatSidebarSheet = false }
+                        )
+                        .navigationTitle(Text(friday: "对话"))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(friday: "完成") { showingChatSidebarSheet = false }
+                            }
+                        }
+                    }
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                }
+        }
+    }
+
+    private var chatNavigationStack: some View {
+        NavigationStack {
+            conversation()
+                .fridayMobileHomeNavigation()
+                .navigationTitle("")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        FridayMobileSidebarToggleButton(isOpen: layout.isWideSplitLayout ? chatSidebarVisible : showingChatSidebarSheet) {
+                            if layout.isWideSplitLayout {
+                                chatSidebarVisible.toggle()
+                            } else {
+                                showingChatSidebarSheet = true
+                            }
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(friday: "新对话", systemImage: "square.and.pencil", action: newTask)
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var tasksTab: some View {
+        if layout.isWideSplitLayout {
+            FridayMobileSplitShell(sidebarVisible: taskSidebarVisible) {
+                MobileTaskSidebar(
+                    store: store,
+                    scope: $workspaceScope,
+                    selectedTask: $selectedTask,
+                    newTask: {
+                        selectedTask = nil
+                        mobileTaskPath = []
+                    },
+                    openTask: openLocalTask
+                )
+            } detail: {
+                NavigationStack {
+                    Group {
+                        if let selectedTask, store.tasks.contains(where: { $0.id == selectedTask && $0.archivedAt == nil }) {
+                            TaskDetail(store: store, id: selectedTask, onOpenTask: openLocalTask)
+                                .id(selectedTask)
+                        } else {
+                            NewAgentTaskView(
+                                store: store,
+                                project: store.projects.first { $0.id == draftProjectId },
+                                onSelectProject: { draftProjectId = $0.id },
+                                onCreated: openLocalTask,
+                                drafts: $taskDrafts
+                            )
+                            .environment(\.mobileNewTaskModel, $mobileModelChoice)
+                        }
+                    }
+                    .fridayMobileHomeNavigation()
+                    .navigationTitle("")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            FridayMobileSidebarToggleButton(isOpen: taskSidebarVisible) {
+                                taskSidebarVisible.toggle()
+                            }
+                        }
+                        if mobileTab == 2 {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                TaskSearchControl(store: store, scope: workspaceScope, openTask: openLocalTask)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            NavigationStack(path: $mobileTaskPath) {
+                tasksList()
+                    .fridayMobilePageTitle("任务")
+                    .fridayMobileBottomBar { mobileTaskDock() }
+                    .fridayMobileHomeNavigation()
+                    .navigationDestination(for: String.self) { id in
+                        TaskDetail(store: store, id: id, onOpenTask: openLocalTask)
+                            .toolbar(.hidden, for: .tabBar)
+                    }
+                    .toolbar {
+                        if mobileTab == 2 {
+                            TaskSearchControl(store: store, openTask: openLocalTask)
+                        }
+                    }
+                    .sheet(isPresented: $choosingMobileWorkspace) { mobileNewTaskSheet() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var settingsTab: some View {
+        if layout.isWideSplitLayout {
+            FridayMobileSplitShell(sidebarVisible: settingsSidebarVisible) {
+                MobileSettingsSidebar(store: store, selection: $mobileSettingsSection)
+            } detail: {
+                NavigationStack {
+                    mobileSettingsSection.destination(store: store)
+                        .id(mobileSettingsSection)
+                        .fridayMobileHomeNavigation(hasComposer: false)
+                        .navigationTitle(Text(fridayString: mobileSettingsSection.rawValue))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                FridayMobileSidebarToggleButton(isOpen: settingsSidebarVisible) {
+                                    settingsSidebarVisible.toggle()
+                                }
+                            }
+                        }
+                }
+            }
+        } else {
+            NavigationStack {
+                List {
+                    connectionStatus()
+                    if let error = store.error {
+                        Text(fridayString: error).font(.caption).foregroundStyle(.orange)
+                    }
+                    ForEach(MobileSettingsSection.allCases) { item in
+                        NavigationLink {
+                            item.destination(store: store)
+                                .toolbar(.hidden, for: .tabBar)
+                                .onAppear { mobileSettingsSection = item }
+                        } label: {
+                            Text(fridayString: item.rawValue)
+                        }
+                    }
+                }
+                .fridayMobileHomeNavigation(hasComposer: false)
+                .navigationTitle(Text(friday: "我的 Friday"))
+            }
+        }
+    }
+}
+
+private struct FridayVerticalBarCompression: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        #if compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            content.toolbarVerticalCompressionBehavior(.prefersTabBar)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
 #endif

@@ -14,6 +14,8 @@ struct MobileIdeasView: View {
     let ideas: [Idea]
     @Binding var search: String
     let hasDraft: Bool
+    var selectedID: String? = nil
+    var embeddedInSidebar: Bool = false
     let transitionNamespace: Namespace.ID
     let open: (Idea) -> Void
     let create: () -> Void
@@ -63,28 +65,85 @@ struct MobileIdeasView: View {
     }
 
     var body: some View {
+        Group {
+            if embeddedInSidebar {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text(friday: "笔记")
+                            .font(.title3.weight(.semibold))
+                        Spacer(minLength: 0)
+                        layoutMenu
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 6)
+
+                    notesScroll
+                    Divider().opacity(0.4)
+                    sidebarSearchBar
+                }
+            } else {
+                notesScroll
+                    .background(Color(uiColor: .systemGroupedBackground))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            layoutMenu
+                        }
+                    }
+                    .fridayMobileBottomBar { bottomBar }
+                    .fridayMobileHomeNavigation()
+            }
+        }
+    }
+
+    private var layoutMenu: some View {
+        Menu {
+            Picker(selection: $layout) {
+                ForEach(MobileIdeasLayout.allCases) { option in
+                    FridaySymbolLabel(friday: option.title, systemImage: option.symbol).tag(option)
+                }
+            } label: { Text(friday: "布局方式") }
+            Button(friday: hasDraft ? "继续草稿" : "新建笔记", systemImage: "square.and.pencil", action: create)
+        } label: {
+            FridaySymbolImage(systemName: "ellipsis")
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(FridaySymbolButtonStyle())
+        .accessibilityLabel(Text(friday: "布局与更多操作"))
+    }
+
+    private var notesScroll: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 28) {
+            LazyVStack(alignment: .leading, spacing: embeddedInSidebar ? 18 : 28) {
                 ForEach(sections) { section in
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: embeddedInSidebar ? 8 : 12) {
                         Text(fridayString: section.title)
-                            .font(.title3.bold())
+                            .font(embeddedInSidebar ? .subheadline.weight(.semibold) : .title3.bold())
+                            .foregroundStyle(embeddedInSidebar ? .secondary : .primary)
+                            .padding(.horizontal, embeddedInSidebar ? 6 : 0)
                             .accessibilityAddTraits(.isHeader)
                         if layout == .list {
-                            VStack(spacing: 0) {
+                            VStack(spacing: embeddedInSidebar ? 2 : 0) {
                                 ForEach(section.notes) { idea in
-                                    noteButton(idea) { listRow(idea) }
-                                        .modifier(MobileIdeaZoomSource(id: idea.id, namespace: transitionNamespace, cornerRadius: 16))
-                                    if idea.id != section.notes.last?.id {
+                                    let isSelected = embeddedInSidebar && selectedID == idea.id
+                                    noteButton(idea) { listRow(idea, selected: isSelected) }
+                                        .modifier(MobileIdeaZoomSource(id: idea.id, namespace: transitionNamespace, cornerRadius: 16, enabled: !embeddedInSidebar))
+                                    if !embeddedInSidebar && idea.id != section.notes.last?.id {
                                         Divider().padding(.horizontal, 24)
                                     }
                                 }
                             }
-                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+                            .background {
+                                if !embeddedInSidebar {
+                                    RoundedRectangle(cornerRadius: 24).fill(Color(uiColor: .secondarySystemGroupedBackground))
+                                }
+                            }
                         } else {
                             ForEach(section.notes) { idea in
-                                journalCard(idea)
-                                    .modifier(MobileIdeaZoomSource(id: idea.id, namespace: transitionNamespace, cornerRadius: 20))
+                                let isSelected = embeddedInSidebar && selectedID == idea.id
+                                journalCard(idea, selected: isSelected)
+                                    .modifier(MobileIdeaZoomSource(id: idea.id, namespace: transitionNamespace, cornerRadius: 20, enabled: !embeddedInSidebar))
                             }
                         }
                     }
@@ -96,34 +155,52 @@ struct MobileIdeasView: View {
                         .padding(.top, 32)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 20)
+            .padding(.horizontal, embeddedInSidebar ? 10 : 20)
+            .padding(.top, embeddedInSidebar ? 6 : 12)
+            .padding(.bottom, embeddedInSidebar ? 12 : 20)
         }
         .scrollDismissesKeyboard(.interactively)
         .scrollIndicators(.hidden)
+    }
 
-        .background(Color(uiColor: .systemGroupedBackground))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker(selection: $layout) {
-                        ForEach(MobileIdeasLayout.allCases) { option in
-                            FridaySymbolLabel(friday: option.title, systemImage: option.symbol).tag(option)
-                        }
-                    } label: { Text(friday: "布局方式") }
-                    Button(friday: hasDraft ? "继续草稿" : "新建笔记", systemImage: "square.and.pencil", action: create)
-                } label: {
-                    FridaySymbolImage(systemName: "ellipsis")
-                        .frame(width: 44, height: 44)
+    private var sidebarSearchBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                FridaySymbolImage(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField(friday: "搜索笔记", text: $search)
+                    .font(.subheadline)
+                    .textFieldStyle(.plain)
+                    .focused($searching)
+                    .submitLabel(.search)
+                    .onSubmit { searching = false }
+                if !search.isEmpty {
+                    Button { search = "" } label: {
+                        FridaySymbolImage(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(friday: "清除搜索"))
                 }
-                .buttonStyle(FridaySymbolButtonStyle())
-                .accessibilityLabel(Text(friday: "布局与更多操作"))
             }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+
+            Button { searching = false; create() } label: {
+                FridaySymbolImage(systemName: "square.and.pencil")
+                    .font(.system(size: 16))
+                    .frame(width: 36, height: 36)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+            }
+            .buttonStyle(FridaySymbolButtonStyle())
+            .accessibilityLabel(Text(fridayString: hasDraft ? "继续草稿" : "新建笔记"))
         }
-        .fridayMobileBottomBar { bottomBar }
-        .fridayMobileHomeNavigation()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
     private var bottomBar: some View {
@@ -170,7 +247,7 @@ struct MobileIdeasView: View {
             }
     }
 
-    private func listRow(_ idea: Idea) -> some View {
+    private func listRow(_ idea: Idea, selected: Bool = false) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(idea.displayTitle).font(.body.weight(.semibold)).lineLimit(1)
@@ -186,10 +263,16 @@ struct MobileIdeasView: View {
                     .frame(width: 40, height: 40).clipped().allowsHitTesting(false)
             }
         }
-        .padding(.horizontal, 24).padding(.vertical, 12)
+        .padding(.horizontal, embeddedInSidebar ? 12 : 24)
+        .padding(.vertical, embeddedInSidebar ? 10 : 12)
+        .background {
+            if selected {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.08))
+            }
+        }
     }
 
-    private func journalCard(_ idea: Idea) -> some View {
+    private func journalCard(_ idea: Idea, selected: Bool = false) -> some View {
         VStack(spacing: 0) {
             noteButton(idea) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -225,7 +308,12 @@ struct MobileIdeasView: View {
                 .accessibilityLabel(Text(friday: "笔记操作"))
             }.padding(.leading, 16).padding(.trailing, 4)
         }
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .background(Color(uiColor: embeddedInSidebar ? .systemGroupedBackground : .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 20).strokeBorder(FridayTheme.accent.opacity(0.6), lineWidth: 1.5)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 20))
     }
 
@@ -269,10 +357,11 @@ private struct MobileIdeaZoomSource: ViewModifier {
     let id: String
     let namespace: Namespace.ID
     let cornerRadius: CGFloat
+    var enabled: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 18.0, *), !reduceMotion {
+        if enabled, #available(iOS 18.0, *), !reduceMotion {
             content.matchedTransitionSource(id: id, in: namespace) { source in
                 source.clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             }

@@ -12,22 +12,26 @@ struct NewConversationView: View {
     @State private var sending = false
     @State private var error: String?
     @FocusState private var focused: Bool
+    #if os(iOS)
+    @Environment(\.fridayMobileLayout) private var mobileLayout
+    #endif
     private var canSend: Bool { !sending && store.connected && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var body: some View {
         #if os(iOS)
         GeometryReader { geometry in
+            let topInset = mobileLayout.usesTopSafeAreaFade ? geometry.safeAreaInsets.top : 0
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     PageHeading(title: "想到什么，直接说。", subtitle: "一个想法，一件想推进的事。")
                 }
-                .padding(.horizontal, 24).padding(.top, geometry.safeAreaInsets.top + 24)
+                .padding(.horizontal, 24).padding(.top, topInset + 24)
                 .frame(maxWidth: reading.contentWidth).frame(maxWidth: .infinity, alignment: .leading)
             }
 
             .scrollDismissesKeyboard(.interactively)
-            .ignoresSafeArea(.container, edges: .top)
+            .ignoresSafeArea(.container, edges: mobileLayout.usesTopSafeAreaFade ? .top : [])
             .modifier(FridayHiddenTopScrollEdge())
-            .modifier(FridayMobileTopFade(inset: geometry.safeAreaInsets.top))
+            .modifier(FridayMobileTopFade(inset: topInset))
         }
         .background(FridayTheme.conversationCanvas)
         .fridayMobileBottomBar {

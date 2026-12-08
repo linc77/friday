@@ -54,6 +54,9 @@ struct TaskDetail: View {
     @State private var composerAtBottom = true
     #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.fridayMobileLayout) private var mobileLayout
+    #endif
 
     private var draftMessage: Binding<String> {
         Binding(get: { message }, set: { value in
@@ -223,12 +226,12 @@ struct TaskDetail: View {
         }
         .background(task.localAgent ? FridayTheme.canvas : FridayTheme.conversationCanvas)
         #if os(iOS)
-        .navigationTitle("Friday")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         // An empty safeAreaInset on macOS can consume the whole viewport.
         // Keep the mobile composer inset, including the modifier, iOS-only.
         .fridayMobileBottomBar {
-            FridayMobileComposerDock(notice: task.localAgent ? nil : store.error) {
+            FridayMobileComposerDock(notice: task.localAgent ? nil : store.error, capsule: !task.localAgent) {
                 if task.localAgent && !TaskProviderCatalog.order.contains(task.agent) {
                     Text(friday: "此 Agent 接入已移除，历史任务仍可查看；请使用 Codex、Claude 或 Pi 新建任务。").font(.callout).foregroundStyle(.secondary).padding()
                 } else if task.subagentOrigin != nil {
@@ -323,7 +326,7 @@ struct TaskDetail: View {
                         openTask: { onOpenTask?($0) },
                         hasOriginalDraft: rewindDraft?.applied == true,
                         restoreOriginalDraft: restoreRewindOriginalDraft,
-                        topInset: viewport.topInset, viewportHeight: viewport.height,
+                        topInset: topTranscriptInset(task, viewport: viewport), viewportHeight: viewport.height,
                         endSpacing: transcriptEndSpacing(task)
                     )
                     #if os(macOS)
@@ -357,8 +360,8 @@ struct TaskDetail: View {
                 #if os(iOS)
 
                 .scrollDismissesKeyboard(.interactively)
-                .ignoresSafeArea(.container, edges: task.localAgent ? [] : .top)
-                .modifier(FridayMobileTopFade(inset: viewport.topInset))
+                .ignoresSafeArea(.container, edges: !task.localAgent && mobileLayout.usesTopSafeAreaFade ? .top : [])
+                .modifier(FridayMobileTopFade(inset: topTranscriptInset(task, viewport: viewport)))
                 #endif
                 .modifier(TranscriptScrollObserver(interactionBegan: { followingEnd = false }) { metrics in
                     guard metrics.bottom > 0 else { return }
@@ -419,6 +422,14 @@ struct TaskDetail: View {
         composerHeight + 24
         #else
         1
+        #endif
+    }
+
+    private func topTranscriptInset(_ task: WorkItem, viewport: TranscriptViewportMetrics) -> CGFloat {
+        #if os(iOS)
+        !task.localAgent && mobileLayout.usesTopSafeAreaFade ? viewport.topInset : 0
+        #else
+        viewport.topInset
         #endif
     }
 

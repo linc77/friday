@@ -8,3 +8,8 @@ swiftc -parse-as-library \
   apps/apple/Tests/FridayKitTests/MobileNavigationMotionTests.swift \
   -o "$FRIDAY_NAV_CHECK_DIR/check"
 "$FRIDAY_NAV_CHECK_DIR/check"
+swiftc -parse-as-library \
+  apps/apple/Sources/FridayKit/MobileAdaptiveLayout.swift \
+  apps/apple/Tests/FridayKitTests/MobileAdaptiveLayoutTests.swift \
+  -o "$FRIDAY_NAV_CHECK_DIR/adaptive-check"
+"$FRIDAY_NAV_CHECK_DIR/adaptive-check"

@@ -25,6 +25,8 @@ struct InboxView: View {
     @Namespace private var noteTransition
     @State private var mobileNotePresented = false
     @State private var mobileNoteSourceID = "new-note"
+    @State private var sidebarVisible = true
+    @Environment(\.fridayMobileLayout) private var mobileLayout
     #endif
     private var hasDraft: Bool { !newDraft.isEmpty || !legacyDraft.isEmpty }
     private var pullReady: Bool { pullDistance >= NotePullGesture.threshold }
@@ -38,24 +40,96 @@ struct InboxView: View {
     var body: some View {
         Group {
             #if os(iOS)
-            MobileIdeasView(store: store, ideas: filtered, search: $search, hasDraft: hasDraft,
-                            transitionNamespace: noteTransition, open: { idea in
-                                selected = idea
-                                mobileNoteSourceID = idea.id
-                                mobileNotePresented = true
-                            }, create: newNote, delete: { deleting = $0 })
-                .navigationDestination(isPresented: $mobileNotePresented) {
-                    IdeaDetailView(store: store, initial: selected, delegate: { idea in
-                        mobileNotePresented = false
-                        delegate(idea)
-                    }, close: { mobileNotePresented = false })
-                    .id(selected?.id ?? "new")
-                    .background(FridayTheme.canvas)
-                    .navigationTitle("")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar(.hidden, for: .tabBar)
-                    .modifier(MobileIdeaZoomDestination(id: mobileNoteSourceID, namespace: noteTransition))
+            if mobileLayout.isWideSplitLayout {
+                let activeNote: Idea? = creating ? nil : (selected.flatMap { id in store.notes.first { $0.id == id.id } } ?? filtered.first)
+                FridayMobileSplitShell(sidebarVisible: sidebarVisible) {
+                    MobileIdeasView(
+                        store: store,
+                        ideas: filtered,
+                        search: $search,
+                        hasDraft: hasDraft,
+                        selectedID: activeNote?.id,
+                        embeddedInSidebar: true,
+                        transitionNamespace: noteTransition,
+                        open: { idea in
+                            creating = false
+                            selected = idea
+                            mobileNoteSourceID = idea.id
+                        },
+                        create: {
+                            selected = nil
+                            creating = true
+                            mobileNoteSourceID = "new-note"
+                        },
+                        delete: { deleting = $0 }
+                    )
+                } detail: {
+                    NavigationStack {
+                        Group {
+                            if creating || activeNote != nil {
+                                IdeaDetailView(store: store, initial: creating ? nil : activeNote, delegate: { idea in
+                                    creating = false
+                                    delegate(idea)
+                                }, close: {
+                                    creating = false
+                                    selected = nil
+                                })
+                                .id(creating ? "new" : (activeNote?.id ?? "empty"))
+                            } else {
+                                EmptyPanel(
+                                    icon: "scribble",
+                                    title: "为下一个念头留个位置",
+                                    subtitle: "记下今天，保存图片和链接，慢慢积累自己的资料。"
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(FridayTheme.canvas)
+                        .navigationTitle("")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                FridayMobileSidebarToggleButton(isOpen: sidebarVisible) {
+                                    sidebarVisible.toggle()
+                                }
+                            }
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button(friday: hasDraft ? "继续草稿" : "新建笔记", systemImage: "square.and.pencil") {
+                                    selected = nil
+                                    creating = true
+                                }
+                            }
+                        }
+                    }
                 }
+            } else {
+                NavigationStack {
+                    MobileIdeasView(store: store, ideas: filtered, search: $search, hasDraft: hasDraft,
+                                    transitionNamespace: noteTransition, open: { idea in
+                                        creating = false
+                                        selected = idea
+                                        mobileNoteSourceID = idea.id
+                                        mobileNotePresented = true
+                                    }, create: newNote, delete: { deleting = $0 })
+                        .fridayMobilePageTitle("笔记")
+                        .navigationDestination(isPresented: $mobileNotePresented) {
+                            IdeaDetailView(store: store, initial: selected, delegate: { idea in
+                                mobileNotePresented = false
+                                creating = false
+                                delegate(idea)
+                            }, close: {
+                                mobileNotePresented = false
+                                creating = false
+                            })
+                            .id(selected?.id ?? "new")
+                            .background(FridayTheme.canvas)
+                            .navigationTitle("")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar(.hidden, for: .tabBar)
+                            .modifier(MobileIdeaZoomDestination(id: mobileNoteSourceID, namespace: noteTransition))
+                        }
+                }
+            }
             #else
             if creating || selected != nil {
                 IdeaDetailView(store: store, initial: selected, delegate: { idea in
@@ -147,8 +221,11 @@ struct InboxView: View {
         composer.show(store: store, delegate: delegate)
         #else
         selected = nil
+        creating = true
         mobileNoteSourceID = "new-note"
-        mobileNotePresented = true
+        if !mobileLayout.isWideSplitLayout {
+            mobileNotePresented = true
+        }
         #endif
     }
 

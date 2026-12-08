@@ -5,6 +5,7 @@ extension View {
     func fridayMobilePageTitle(_ title: String) -> some View {
         navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .fridayMobileAdaptiveNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     Text(fridayString: title)
@@ -27,14 +28,21 @@ private struct FridayMobileTitleSurface: ViewModifier {
     }
 }
 
-/// One glass surface wraps both rows. The upper input uses only a subtle fill,
-/// not another glass layer. Detail composers never include module navigation.
+/// Standalone floating composer surface separated from native TabView chrome.
+/// On iPhone Duo folded / unfolded landscape the native tab bar moves into the vertical edge rail,
+/// while in unfolded portrait and regular iPhone it sits below this dock via system safe area insets.
 struct FridayMobileComposerDock<Composer: View>: View {
     var notice: String? = nil
-    var showsComposer = true
+    var capsule = true
     @Environment(\.fridayMobileHome) private var home
     @Environment(\.fridayMobileKeyboardVisible) private var keyboardVisible
+    @Environment(\.fridayMobileLayout) private var layout
     @ViewBuilder let composer: () -> Composer
+
+    private var bottomPadding: CGFloat {
+        if keyboardVisible { return 6 }
+        return layout.hasVerticalBar ? 10 : 8
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -45,17 +53,14 @@ struct FridayMobileComposerDock<Composer: View>: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 8)
             }
-            VStack(spacing: home ? 8 : 0) {
-                if showsComposer { composer() }
-                if home, !keyboardVisible { FridayMobileNavigationRow() }
-            }
-            .padding(home ? 12 : 8)
-            .modifier(FridayMobileDockSurface(cornerRadius: home ? 36 : 28))
+            composer()
+                .padding(capsule ? 4 : 6)
+                .modifier(FridayMobileDockSurface(cornerRadius: capsule ? nil : 26))
         }
-        .frame(maxWidth: home ? 600 : .infinity)
+        .frame(maxWidth: home ? layout.composerMaxWidth : .infinity)
         .padding(.horizontal, FridayMobileDockMetrics.horizontalInset)
         .padding(.top, 6)
-        .padding(.bottom, home && !keyboardVisible ? 14 : 6)
+        .padding(.bottom, bottomPadding)
         .frame(maxWidth: .infinity)
     }
 }
@@ -103,7 +108,7 @@ struct FridayMobileComposer: View {
     }
 }
 
-/// Shared upper-row sizing and fill for chat input, note search and task creation.
+/// Shared sizing and focus ring for standalone floating chat, search, and task inputs.
 struct FridayMobileInputSurface: ViewModifier {
     var focused = false
     @Environment(\.colorSchemeContrast) private var contrast
@@ -112,7 +117,6 @@ struct FridayMobileInputSurface: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: FridayMobileDockMetrics.inputHeight / 2, style: .continuous)
         content
             .frame(minHeight: FridayMobileDockMetrics.inputHeight)
-            .background(FridayTheme.conversationInput, in: shape)
             .overlay {
                 if focused || contrast == .increased {
                     shape.strokeBorder(.primary.opacity(contrast == .increased ? 0.35 : 0.22), lineWidth: contrast == .increased ? 1 : 0.5)
@@ -134,10 +138,12 @@ struct FridayMobileSoftTopEdge: ViewModifier {
     }
 }
 
-/// A light material veil that softens content under the status bar without erasing it.
+/// A light material veil that softens content under a horizontal top status bar without erasing it.
+/// Skipped when the system relocates status and chrome into a vertical rail (iPhone Duo folded/landscape).
 struct FridayMobileTopFade: ViewModifier {
     let inset: CGFloat
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.fridayMobileLayout) private var layout
     private static let ramp: [Gradient.Stop] = (0...10).map { index in
         let t = Double(index) / 10
         return .init(color: .black.opacity(1 - t * t * (3 - 2 * t)), location: t)
@@ -145,18 +151,20 @@ struct FridayMobileTopFade: ViewModifier {
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .top) {
-            VStack(spacing: 0) {
-                ZStack {
-                    if !reduceTransparency { Rectangle().fill(.ultraThinMaterial) }
-                    FridayTheme.conversationCanvas.opacity(reduceTransparency ? 0.85 : 0.35)
+            if layout.usesTopSafeAreaFade, inset > 1 {
+                VStack(spacing: 0) {
+                    ZStack {
+                        if !reduceTransparency { Rectangle().fill(.ultraThinMaterial) }
+                        FridayTheme.conversationCanvas.opacity(reduceTransparency ? 0.85 : 0.35)
+                    }
+                    .mask(LinearGradient(stops: Self.ramp, startPoint: .top, endPoint: .bottom))
+                    .frame(height: inset + 8)
+                    Spacer(minLength: 0)
                 }
-                .mask(LinearGradient(stops: Self.ramp, startPoint: .top, endPoint: .bottom))
-                .frame(height: inset + 8)
-                Spacer(minLength: 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
     }
 }
