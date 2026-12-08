@@ -164,7 +164,8 @@ public struct FridayRootView: View {
         .sheet(item: $store.reviewGuideOpenRequest) { target in TaskChangeRequestPanel(store: store, taskID: target.taskID, url: target.url, initialTab: "guide") }
         .task(id: store.connection.server) {
             taskDrafts = TaskDraftCache.load([String: AgentTaskDraft].self, server: store.connection.server, context: "new-tasks") ?? [:]
-            await store.importSharedIdeas(); await store.connect()
+            await store.connect()
+            Task { await store.importSharedIdeas() }
         }
         .onChange(of: store.reviewGuideComposerHandoff?.id) { _, _ in
             if let target = store.reviewGuideComposerHandoff, target.identity == store.connectionIdentity { openLocalTask(target.taskID) }
@@ -184,8 +185,11 @@ public struct FridayRootView: View {
                 let fromBackground = wasInBackground
                 wasInBackground = false
                 FridayClientLifecycle.cancelQuit()
-                Task { await HealthSync.shared.sync() }
                 Task { await store.handleSceneDidBecomeActive(fromBackground: fromBackground) }
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    await HealthSync.shared.sync()
+                }
             }
             #else
             if phase == .active {
@@ -303,8 +307,20 @@ public struct FridayRootView: View {
     }
 
     @ViewBuilder private var conversation: some View {
-        if !startingConversation, let selectedConversation = selectedConversation ?? store.tasks.last(where: { $0.agent == "friday" })?.id, store.tasks.first(where: { $0.id == selectedConversation })?.agent == "friday" { TaskDetail(store: store, id: selectedConversation, onOpenTask: openLocalTask).id(selectedConversation) }
-        else { NewConversationView(store: store, onCreated: openConversation) }
+        if !startingConversation, let selectedConversation = selectedConversation ?? store.tasks.last(where: { $0.agent == "friday" })?.id, store.tasks.first(where: { $0.id == selectedConversation })?.agent == "friday" {
+            TaskDetail(store: store, id: selectedConversation, onOpenTask: openLocalTask).id(selectedConversation)
+        } else if !startingConversation && !store.hasInitialSnapshot && store.error == nil && !store.connection.token.isEmpty {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(friday: "正在同步…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(FridayTheme.conversationCanvas)
+        } else {
+            NewConversationView(store: store, onCreated: openConversation)
+        }
     }
 
     private var selectedLifecycleTask: String? {

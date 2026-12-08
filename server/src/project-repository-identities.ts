@@ -39,7 +39,7 @@ export async function readProjectRepositoryIdentity(cwd: string): Promise<Projec
 /** Shared across legacy snapshots and overview/SSE. No durable state writes,
  * model initialization, hooks or remote/network operations. */
 export class ProjectRepositoryIdentities {
-  private cache = new Map<string,{ version: string; expires: number; value: Promise<ProjectRepositoryIdentity|null> }>();
+  private cache = new Map<string,{ version: string; expires: number; value: Promise<ProjectRepositoryIdentity|null>; hasValue?: boolean; lastValue?: ProjectRepositoryIdentity|null; refreshing?: Promise<void> }>();
   private active = 0; private waiting: (()=>void)[] = [];
   constructor(private read = readProjectRepositoryIdentity, private clock = Date.now) {}
   private async inspect(path: string) {
@@ -47,7 +47,18 @@ export class ProjectRepositoryIdentities {
     try { return await this.read(path); } catch { return null; }
     finally { const next = this.waiting.shift(); if (next) next(); else this.active--; }
   }
-  async snapshot(state: Workspace): Promise<Workspace> {
+  private scheduleRefresh(path: string, entry: { version: string; expires: number; value: Promise<ProjectRepositoryIdentity|null>; hasValue?: boolean; lastValue?: ProjectRepositoryIdentity|null; refreshing?: Promise<void> }, onUpdate?: () => void) {
+    if (entry.refreshing) return;
+    const previous = entry.lastValue;
+    const refresh = this.inspect(path).then(value => {
+      entry.hasValue = true; entry.lastValue = value; entry.value = Promise.resolve(value);
+      entry.expires = this.clock() + (value ? 15 * 60_000 : 60_000);
+      if (JSON.stringify(previous) !== JSON.stringify(value)) onUpdate?.();
+    }).finally(() => { if (entry.refreshing === refresh) entry.refreshing = undefined; });
+    entry.refreshing = refresh;
+  }
+  async snapshot(state: Workspace, options: { blocking?: boolean; onUpdate?: () => void } = {}): Promise<Workspace> {
+    const blocking = options.blocking ?? true;
     const paths = new Set(state.projects.map(project=>project.path)); for (const path of this.cache.keys()) if (!paths.has(path)) this.cache.delete(path);
     const pathById = new Map(state.projects.map(project=>[project.id,project.path]));
     const versions = new Map<string,string[]>();
@@ -60,10 +71,26 @@ export class ProjectRepositoryIdentities {
     const projects = await Promise.all(state.projects.map(async project=>{
       const version = JSON.stringify(versions.get(project.path)!.sort());
       let entry = this.cache.get(project.path);
-      if (!entry || entry.version !== version || entry.expires <= this.clock()) {
-        const next = { version,expires:Infinity,value:this.inspect(project.path) }; next.value = next.value.then(value=>{ next.expires = this.clock()+(value?15*60_000:60_000); return value; }); this.cache.set(project.path,next); entry = next;
+      let identity: ProjectRepositoryIdentity | null;
+      if (!entry || entry.version !== version) {
+        const next: { version: string; expires: number; value: Promise<ProjectRepositoryIdentity|null>; hasValue?: boolean; lastValue?: ProjectRepositoryIdentity|null; refreshing?: Promise<void> } = { version,expires:Infinity,value:this.inspect(project.path) };
+        next.value = next.value.then(value=>{ next.hasValue = true; next.lastValue = value; next.expires = this.clock()+(value?15*60_000:60_000); return value; });
+        this.cache.set(project.path,next); entry = next;
+        identity = await entry.value;
+      } else if (entry.expires <= this.clock()) {
+        if (!blocking && entry.hasValue) {
+          this.scheduleRefresh(project.path, entry, options.onUpdate);
+          identity = entry.lastValue ?? null;
+        } else {
+          const next: { version: string; expires: number; value: Promise<ProjectRepositoryIdentity|null>; hasValue?: boolean; lastValue?: ProjectRepositoryIdentity|null; refreshing?: Promise<void> } = { version,expires:Infinity,value:this.inspect(project.path),hasValue:entry.hasValue,lastValue:entry.lastValue };
+          next.value = next.value.then(value=>{ next.hasValue = true; next.lastValue = value; next.expires = this.clock()+(value?15*60_000:60_000); return value; });
+          this.cache.set(project.path,next); entry = next;
+          identity = await entry.value;
+        }
+      } else {
+        identity = await entry.value;
       }
-      const identity = await entry.value; const { repositoryIdentity: _, ...base } = project;
+      const { repositoryIdentity: _, ...base } = project;
       return identity ? { ...base,repositoryIdentity:identity } : base;
     }));
     return { ...state,projects:projects as Project[] };

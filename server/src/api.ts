@@ -10,6 +10,7 @@ import { creationSelection } from './task-change-request-creation.js';
 import { installTaskHostBrowserAPI } from './task-host-browser-api.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { compress } from 'hono/compress';
 import { streamSSE } from 'hono/streaming';
 import { stringifySSEJson } from './sse-json.js';
 import { randomUUID } from 'node:crypto';
@@ -87,6 +88,11 @@ export function createAPI(engine: Engine, auth: Auth, agents = discoverAgents, i
   const attachmentLimit = bodyLimit({ maxSize: maxTaskFileBytes, onError: c => c.json({ error: '附件不能超过 50 MB' }, 413) });
   const taskMessageLimit = bodyLimit({ maxSize: 1024 * 1024 });
   app.use('*', (c, next) => c.req.path === '/api/task-browser/host/upload' ? next() : c.req.path === '/api/task-contexts/attachments' ? attachmentLimit(c, next) : c.req.path === '/api/task-contexts/browser-annotation' ? browserAnnotationLimit(c, next) : c.req.path === '/api/idea-images' ? imageLimit(c, next) : c.req.path === '/api/task-files/document' && c.req.method === 'PUT' ? fileEditLimit(c, next) : c.req.path.startsWith('/api/ideas') ? noteLimit(c, next) : /^\/api\/tasks\/[^/]+\/change-request\/operations$/.test(c.req.path) ? changeRequestLimit(c, next) : c.req.path === '/api/tasks' || c.req.path.startsWith('/api/tasks/') ? taskMessageLimit(c, next) : normalLimit(c, next));
+  const compressResponse = compress({ threshold: 1024 });
+  app.use('/api/*', (c, next) => {
+    if (c.req.path.endsWith('/events') || c.req.header('Accept')?.includes('text/event-stream')) return next();
+    return compressResponse(c, next);
+  });
   app.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store'); c.header('X-Content-Type-Options', 'nosniff');
     const origin = c.req.header('Origin');

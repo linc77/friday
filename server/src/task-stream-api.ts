@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { stringifySSEJson } from './sse-json.js';
@@ -9,46 +10,90 @@ import { contentVersion, overviewChange, taskOverview } from './task-stream.js';
 import type { AgentInfo, Workspace } from './types.js';
 import { ProjectRepositoryIdentities } from './project-repository-identities.js';
 
+const overviewEtag = (payload: Record<string, unknown>) => {
+  const { taskStreamSerial: _, ...stable } = payload;
+  return 'W/"' + createHash('sha256').update(JSON.stringify(stable)).digest('base64url').slice(0, 24) + '"';
+};
+const sameEtag = (candidate: string | undefined, expected: string) => {
+  if (!candidate) return false;
+  const normalize = (value: string) => value.trim().replace(/^W\//, '');
+  const target = normalize(expected);
+  return candidate.split(',').some(part => normalize(part) === target);
+};
+
 export function installTaskStreamAPI(app: Hono<{ Variables: { device: string } }>, engine: Engine, auth: Auth, agents: () => AgentInfo[], projectIdentities = new ProjectRepositoryIdentities()) {
   const git = new Map<string, TaskGitContexts>();
   const overviewGit = new TaskGitContexts(); let serial = 0;
-  const overview = async () => {
+  const overviewWatchers = new Set<() => void>();
+  const notifyOverviewMetadata = () => { for (const notify of overviewWatchers) notify(); };
+  const overview = async (options: { compactConversations?: boolean } = {}) => {
     const order = ++serial;
-    const state = await projectIdentities.snapshot(await overviewGit.snapshot(await engine.snapshot()));
+    const raw = await engine.snapshot();
+    const withGit = await overviewGit.snapshot(raw, { blocking: false, onUpdate: notifyOverviewMetadata });
+    const state = await projectIdentities.snapshot(withGit, { blocking: false, onUpdate: notifyOverviewMetadata });
     for (const id of git.keys()) if (!state.tasks.some(task => task.id === id)) git.delete(id);
-    return { ...taskOverview(state, engine.streamSession), taskStreamSerial: order, agents: agents(), devices: auth.devices(), serviceId: auth.serviceId, notesVersion: 1 };
+    return { ...taskOverview(state, engine.streamSession, options), taskStreamSerial: order, agents: agents(), devices: auth.devices(), serviceId: auth.serviceId, notesVersion: 1 };
   };
-  app.get('/api/overview', async c => c.json({ ...await overview(), deviceId: c.get('device') }));
-  app.get('/api/overview/events', c => streamSSE(c, async stream => {
-    let ended = false; let dirty = true; let nextGit = 0; let lastPing = Date.now(); let wake: (() => void) | undefined;
-    let previous: Workspace | undefined;
-    const changed = () => { dirty = true; wake?.(); };
-    const close = () => { ended = true; wake?.(); stream.abort(); };
-    engine.on('change', changed); engine.once('closing', close); stream.onAbort(() => { ended = true; wake?.(); });
+  app.get('/api/overview', async c => {
+    const compactConversations = c.req.query('compactConversations') === '1';
+    const payload = { ...await overview({ compactConversations }), deviceId: c.get('device') };
+    const etag = overviewEtag(payload);
+    c.header('ETag', etag);
+    if (sameEtag(c.req.header('If-None-Match'), etag)) return c.body(null, 304);
+    return c.json(payload);
+  });
+  app.get('/api/overview/events', c => {
+    const compactConversations = c.req.query('compactConversations') === '1';
+    const requestedSession = c.req.query('session');
+    const requestedEtag = c.req.query('etag');
+    const deviceId = c.get('device');
     const token = c.req.header('Authorization')?.replace(/^Bearer /, '');
-    const heartbeat = setInterval(() => { if (!auth.identify(token)) close(); else wake?.(); }, 1000);
-    try {
-      while (!ended && auth.identify(token)) {
-        if (dirty || Date.now() >= nextGit) {
-          dirty = false; const state = { ...await overview(), deviceId: c.get('device') }; nextGit = Date.now() + gitRefreshInterval;
-          if (ended || !auth.identify(token)) break;
-          const change = previous ? overviewChange(previous, state) : { snapshot: true as const };
-          if (change.snapshot) await stream.writeSSE({ event: 'snapshot', id: String(state.revision), data: stringifySSEJson(state) });
-          else if (change.patch) await stream.writeSSE({ event: 'taskSummaries', id: String(state.revision), data: stringifySSEJson({ ...change.patch, serial: state.taskStreamSerial }) });
-          previous = state;
-          await stream.sleep(150);
-        } else {
-          if (Date.now() - lastPing >= 10_000) { await stream.writeSSE({ event: 'heartbeat', data: '{}' }); lastPing = Date.now(); }
-          await new Promise<void>(resolve => { wake = resolve; }); wake = undefined;
+    return streamSSE(c, async stream => {
+      let ended = false; let dirty = true; let nextGit = 0; let lastPing = Date.now(); let wake: (() => void) | undefined;
+      let previous: Workspace | undefined;
+      let initialChecked = false;
+      const changed = () => { dirty = true; wake?.(); };
+      const close = () => { ended = true; wake?.(); stream.abort(); };
+      engine.on('change', changed); engine.once('closing', close); overviewWatchers.add(changed); stream.onAbort(() => { ended = true; wake?.(); });
+      const heartbeat = setInterval(() => { if (!auth.identify(token)) close(); else wake?.(); }, 1000);
+      try {
+        while (!ended && auth.identify(token)) {
+          if (dirty || Date.now() >= nextGit) {
+            dirty = false; const state = { ...await overview({ compactConversations }), deviceId }; nextGit = Date.now() + gitRefreshInterval;
+            if (ended || !auth.identify(token)) break;
+            if (!initialChecked) {
+              initialChecked = true;
+              if (requestedSession === engine.streamSession && sameEtag(requestedEtag, overviewEtag(state))) {
+                previous = state;
+                await stream.writeSSE({ event: 'heartbeat', data: '{}' });
+                lastPing = Date.now();
+                await stream.sleep(150);
+                continue;
+              }
+            }
+            const change = previous ? overviewChange(previous, state) : { snapshot: true as const };
+            if (change.snapshot) await stream.writeSSE({ event: 'snapshot', id: String(state.revision), data: stringifySSEJson(state) });
+            else if (change.patch) await stream.writeSSE({ event: 'taskSummaries', id: String(state.revision), data: stringifySSEJson({ ...change.patch, serial: state.taskStreamSerial }) });
+            previous = state;
+            await stream.sleep(150);
+          } else {
+            if (Date.now() - lastPing >= 10_000) { await stream.writeSSE({ event: 'heartbeat', data: '{}' }); lastPing = Date.now(); }
+            await new Promise<void>(resolve => { wake = resolve; }); wake = undefined;
+          }
         }
-      }
-    } finally { clearInterval(heartbeat); engine.off('change', changed); engine.off('closing', close); }
-  }));
+      } finally { clearInterval(heartbeat); overviewWatchers.delete(changed); engine.off('change', changed); engine.off('closing', close); }
+    });
+  });
   let detailSerial = 0;
   const snapshot = async (id: string, itemHistory: boolean) => {
     const serial = ++detailSerial;
-    const state = await engine.snapshot(); const task = state.tasks.find(task => task.id === id && task.agent !== 'friday');
+    const state = await engine.snapshot(); const task = state.tasks.find(task => task.id === id);
     if (!task) { git.delete(id); return { taskId: id, sessionId: engine.streamSession, sequence: state.revision, serial, removed: true as const }; }
+    if (task.agent === 'friday') {
+      const version = contentVersion(task);
+      return { taskId: id, sessionId: engine.streamSession, sequence: state.revision, serial, version,
+        task: { ...task, contentVersion: version, contentSequence: state.revision } };
+    }
     void engine.subagentHistory.ensure(id).catch(() => {});
     // Only this task's Git and archived turn window are read for a detail viewer.
     if (!git.has(id)) git.set(id, new TaskGitContexts());

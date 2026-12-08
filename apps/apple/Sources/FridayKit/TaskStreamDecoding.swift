@@ -14,7 +14,15 @@ actor TaskStreamDecoding {
         try workspace.read(line)
     }
 
+    func readWorkspacePayload(_ line: String) throws -> (update: TaskWorkspaceUpdate, data: Data)? {
+        try workspace.readPayload(line)
+    }
+
     func readDetail(_ line: String) throws -> TaskDetailUpdate? {
         try detail.read(line)
+    }
+
+    func readDetailPayload(_ line: String) throws -> (update: TaskDetailUpdate, data: Data)? {
+        try detail.readPayload(line)
     }
 }

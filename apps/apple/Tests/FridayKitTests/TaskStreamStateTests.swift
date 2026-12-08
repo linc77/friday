@@ -79,8 +79,54 @@ import Foundation
         historyTask.history = try decode(TaskHistoryInfo.self, ["count": 0, "version": 0, "epoch": "rewound", "coverage": "complete", "recent": []])
         precondition(histories.load(task: historyTask, scope: "account:history") == nil)
         histories.retain([]); precondition(histories.load(task: historyTask, scope: "account:history") == nil)
+        try cacheChecks()
         if CommandLine.arguments.count > 1 { try await network(CommandLine.arguments[1]) }
-        print("Background decoding, task overview/detail isolation, independent cursors, restart/deletion guards and actual URLSession SSE checks passed")
+        print("Background decoding, task overview/detail isolation, local snapshot cache, independent cursors, restart/deletion guards and actual URLSession SSE checks passed")
+    }
+    private static func cacheChecks() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("friday-cache-test-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = ClientSnapshotCache(root: dir, maxDetails: 2)
+        let overviewJSON = try JSONSerialization.data(withJSONObject: [
+            "revision": 50, "ideas": [], "projects": [], "memories": [],
+            "taskStreamSession": "old-session", "taskStreamSerial": 9,
+            "tasks": [body("a", "v1", sequence: 50), body("b", "b1", sequence: 50)],
+        ] as [String: Any])
+        cache.saveOverview(overviewJSON, etag: "\"etag-1\"", server: "https://host.example", token: "tok-a")
+        cache.waitUntilFlushed()
+        let loaded = cache.loadOverview(server: "https://host.example", token: "tok-a")
+        precondition(loaded?.etag == "\"etag-1\"" && loaded?.data == overviewJSON)
+        precondition(cache.loadOverview(server: "https://host.example", token: "tok-b") == nil, "Different tokens must not share cached snapshots")
+
+        // Seeded cache renders immediately, yet a live snapshot with a lower revision still replaces it.
+        var state = TaskStreamState(); let scope = "scope-cache"
+        let cachedSnap = try JSONDecoder().decode(Snapshot.self, from: overviewJSON)
+        state.seedCached(cachedSnap, scope: scope)
+        precondition(state.isSeededFromCache)
+        let cachedDetail = try frame(50, 9, "old-session", "a", "v1", "cached body")
+        precondition(state.seedCachedDetail(cachedDetail, for: "a", summaries: cachedSnap.tasks, scope: scope))
+        precondition(state.task("a", summaries: cachedSnap.tasks, scope: scope)?.result == "cached body")
+        precondition(state.version("a") == nil, "Cached detail must still fetch fresh detail from host on connect")
+        let liveLower = try snapshot(12, 1, "old-session", [body("a", "v2", sequence: 12)])
+        precondition(state.accept(liveLower, scope: scope) && !state.isSeededFromCache && state.sequence == 12)
+        let freshDetail = try frame(12, 1, "old-session", "a", "v2", "live body")
+        precondition(state.accept(freshDetail, for: "a", summaries: liveLower.tasks, scope: scope))
+        precondition(state.task("a", summaries: liveLower.tasks, scope: scope)?.result == "live body")
+
+        // Detail cache enforces LRU bound and clears completely on revocation.
+        cache.saveDetail(Data("1".utf8), id: "t1", server: "https://host.example", token: "tok-a")
+        cache.waitUntilFlushed(); Thread.sleep(forTimeInterval: 0.02)
+        cache.saveDetail(Data("2".utf8), id: "t2", server: "https://host.example", token: "tok-a")
+        cache.waitUntilFlushed(); Thread.sleep(forTimeInterval: 0.02)
+        cache.saveDetail(Data("3".utf8), id: "t3", server: "https://host.example", token: "tok-a")
+        cache.waitUntilFlushed()
+        precondition(cache.loadDetail("t1", server: "https://host.example", token: "tok-a") == nil)
+        precondition(cache.loadDetail("t2", server: "https://host.example", token: "tok-a") == Data("2".utf8))
+        precondition(cache.loadDetail("t3", server: "https://host.example", token: "tok-a") == Data("3".utf8))
+        cache.clear(server: "https://host.example", token: "tok-a")
+        cache.waitUntilFlushed()
+        precondition(cache.loadOverview(server: "https://host.example", token: "tok-a") == nil)
+        precondition(cache.loadDetail("t3", server: "https://host.example", token: "tok-a") == nil)
     }
     private struct DecodingProbe: Decodable {
         let decodedOnMainThread: Bool

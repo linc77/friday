@@ -34,7 +34,7 @@ export async function readGitContext(cwd: string): Promise<TaskGitContext> {
 // Live presentation metadata, never written to the durable task record. Cache
 // and share in-flight reads across tasks/clients, and bound process concurrency.
 export class TaskGitContexts {
-  private cache = new Map<string, { expires: number; version: string; value: Promise<TaskGitContext> }>();
+  private cache = new Map<string, { expires: number; version: string; value: Promise<TaskGitContext>; lastValue?: TaskGitContext; refreshing?: Promise<void> }>();
   private active = 0;
   private waiting: (() => void)[] = [];
   constructor(private read = readGitContext, private now = Date.now) {}
@@ -50,15 +50,38 @@ export class TaskGitContexts {
     }
   }
 
-  async snapshot(state: Workspace): Promise<Workspace> {
+  private scheduleRefresh(path: string, entry: { expires: number; version: string; value: Promise<TaskGitContext>; lastValue?: TaskGitContext; refreshing?: Promise<void> }, onUpdate?: () => void) {
+    if (entry.refreshing) return;
+    const previous = entry.lastValue;
+    const refresh = this.inspect(path).then(value => {
+      entry.lastValue = value;
+      entry.value = Promise.resolve(value);
+      entry.expires = this.now() + gitRefreshInterval;
+      if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(value)) onUpdate?.();
+    }).finally(() => {
+      if (entry.refreshing === refresh) entry.refreshing = undefined;
+    });
+    entry.refreshing = refresh;
+  }
+
+  async snapshot(state: Workspace, options: { blocking?: boolean; onUpdate?: () => void } = {}): Promise<Workspace> {
+    const blocking = options.blocking ?? true;
     const paths = new Set(state.tasks.map(task => task.cwd));
     for (const path of this.cache.keys()) if (!paths.has(path)) this.cache.delete(path);
     const contexts = new Map(await Promise.all([...paths].map(async path => {
       const version = state.tasks.filter(task => task.cwd === path && task.branchChange).map(task => `${task.branchChange!.requestId}:${task.branchChange!.status}`).join('|');
       let cached = this.cache.get(path);
-      if (!cached || cached.version !== version || cached.expires <= this.now()) {
-        const entry = { expires: Infinity, version, value: this.inspect(path) };
-        entry.value = entry.value.then(value => { entry.expires = this.now() + gitRefreshInterval; return value; });
+      if (!cached || cached.version !== version) {
+        const entry: { expires: number; version: string; value: Promise<TaskGitContext>; lastValue?: TaskGitContext; refreshing?: Promise<void> } = { expires: Infinity, version, value: this.inspect(path) };
+        entry.value = entry.value.then(value => { entry.lastValue = value; entry.expires = this.now() + gitRefreshInterval; return value; });
+        this.cache.set(path, entry); cached = entry;
+      } else if (cached.expires <= this.now()) {
+        if (!blocking && cached.lastValue !== undefined) {
+          this.scheduleRefresh(path, cached, options.onUpdate);
+          return [path, cached.lastValue] as const;
+        }
+        const entry: { expires: number; version: string; value: Promise<TaskGitContext>; lastValue?: TaskGitContext; refreshing?: Promise<void> } = { expires: Infinity, version, value: this.inspect(path), lastValue: cached.lastValue };
+        entry.value = entry.value.then(value => { entry.lastValue = value; entry.expires = this.now() + gitRefreshInterval; return value; });
         this.cache.set(path, entry); cached = entry;
       }
       return [path, await cached.value] as const;

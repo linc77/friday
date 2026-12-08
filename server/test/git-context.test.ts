@@ -65,6 +65,32 @@ test('Metadata shares reads across tasks and clients, refreshes and never change
   assert.ok(refreshed.tasks.every(task => task.git?.status === 'repository' && task.git.branch === 'after'));
 });
 
+test('Non-blocking snapshot returns stale git cache immediately and notifies once background refresh changes', async () => {
+  let now = 0; let branch = 'initial'; let updates = 0;
+  let releaseRefresh: (() => void) | undefined;
+  const contexts = new TaskGitContexts(async () => {
+    if (branch === 'updated') await new Promise<void>(resolve => { releaseRefresh = resolve; });
+    return { status: 'repository', branch, head: null, isWorktree: false };
+  }, () => now);
+  const state = workspace([task('1', '/repo/a')]);
+  const initial = await contexts.snapshot(state, { blocking: false });
+  assert.equal(initial.tasks[0].git?.status, 'repository');
+  assert.equal(initial.tasks[0].git?.branch, 'initial');
+
+  branch = 'updated'; now += gitRefreshInterval + 1;
+  const stale = await contexts.snapshot(state, { blocking: false, onUpdate: () => { updates++; } });
+  assert.equal(stale.tasks[0].git?.status, 'repository');
+  assert.equal(stale.tasks[0].git?.branch, 'initial', 'Expired cache must return immediately without waiting for git subprocesses');
+  assert.ok(releaseRefresh, 'Background refresh should have started');
+  releaseRefresh!();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(updates, 1);
+
+  const fresh = await contexts.snapshot(state, { blocking: false });
+  assert.equal(fresh.tasks[0].git?.status, 'repository');
+  assert.equal(fresh.tasks[0].git?.branch, 'updated');
+});
+
 test('State and SSE publish Git changes without a task mutation or service restart', { timeout: 15_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'friday-git-api-'));
   const repo = join(directory, 'repo'); await mkdir(repo); git(repo, 'init', '-b', 'before');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { Engine } from '../src/engine.js';
 import { Auth } from '../src/auth.js';
@@ -201,4 +202,76 @@ test('Overview SSE escapes Unicode line separators in JSON payloads while preser
   assert.ok(dataLine);
   const payload = JSON.parse(dataLine.slice(5));
   assert.equal(payload.ideas.find((item: any) => item.id === 'unicode-breaks-idea')?.text, text);
+});
+
+test('Overview supports ETag 304, gzip compression, SSE initial snapshot deduplication, and compact Friday conversations', async t => {
+  const { engine, app, headers } = await setup(t);
+  const longText = '这是一段很长的日常对话历史内容，用来验证首包摘要裁剪。'.repeat(40);
+  await engine.mutate(state => {
+    state.tasks.push(
+      {
+        id: 'chat-older', title: '旧对话', prompt: longText, projectId: null, cwd: state.projects[0].path, agent: 'friday', mode: 'assistant', status: 'completed',
+        createdAt: at(1), updatedAt: at(10), durableId: null, threadId: null, turnId: null, result: longText, error: null,
+        events: [{ id: 'ev-1', kind: 'status', text: 'done', at: at(10) }], approvals: [], artifact: null, lastRequestId: 'req-1',
+        messages: [
+          { id: 'm1', role: 'user', text: longText, at: at(2) },
+          { id: 'm2', role: 'assistant', text: longText, at: at(10) },
+        ],
+      },
+      {
+        id: 'chat-latest', title: '最新对话', prompt: '最新提问', projectId: null, cwd: state.projects[0].path, agent: 'friday', mode: 'assistant', status: 'completed',
+        createdAt: at(20), updatedAt: at(30), durableId: null, threadId: null, turnId: null, result: longText, error: null,
+        events: [], approvals: [], artifact: null, lastRequestId: 'req-2',
+        messages: [
+          { id: 'm3', role: 'user', text: '最新提问', at: at(21) },
+          { id: 'm4', role: 'assistant', text: longText, at: at(30) },
+        ],
+      },
+    );
+  });
+
+  // 1. Compact overview keeps latest Friday conversation inline while omitting older conversation bodies.
+  const firstResponse = await app.request('/api/overview?compactConversations=1', { headers: { ...headers, 'Accept-Encoding': 'gzip' } });
+  assert.equal(firstResponse.status, 200);
+  assert.equal(firstResponse.headers.get('content-encoding'), 'gzip');
+  const etag = firstResponse.headers.get('etag');
+  assert.ok(etag && etag.includes('"'));
+  const first = JSON.parse(gunzipSync(Buffer.from(await firstResponse.arrayBuffer())).toString('utf8'));
+  const older = first.tasks.find((task: WorkItem) => task.id === 'chat-older');
+  const latest = first.tasks.find((task: WorkItem) => task.id === 'chat-latest');
+  assert.equal(older.contentOmitted, true);
+  assert.ok(older.result.length <= 240);
+  assert.equal(older.events.length, 0);
+  assert.equal(older.messages.length, 1);
+  assert.equal(latest.contentOmitted, undefined);
+  assert.equal(latest.result, longText);
+
+  // 2. Detail endpoint serves full Friday conversation when requested on demand.
+  const olderDetailResponse = await app.request('/api/tasks/chat-older/snapshot', { headers });
+  assert.equal(olderDetailResponse.status, 200);
+  const olderDetail = await olderDetailResponse.json();
+  assert.equal(olderDetail.task.result, longText);
+  assert.equal(olderDetail.task.messages.length, 2);
+
+  // 3. Matching If-None-Match returns 304 Not Modified without body.
+  const notModified = await app.request('/api/overview?compactConversations=1', { headers: { ...headers, 'If-None-Match': etag } });
+  assert.equal(notModified.status, 304);
+
+  // 4. SSE with matching session + etag skips duplicate initial snapshot and emits heartbeat, then delivers subsequent patches.
+  const sse = await subscribe(await app.request(`/api/overview/events?compactConversations=1&session=${encodeURIComponent(first.taskStreamSession)}&etag=${encodeURIComponent(etag)}`, { headers }));
+  t.after(() => sse.close());
+  await sse.next('heartbeat');
+  assert.equal(sse.frames.filter(frame => frame.type === 'snapshot').length, 0);
+  const before = sse.frames.length;
+  await engine.updateTaskMetadata('a', { title: 'Updated after 304' });
+  const patch = await sse.next('taskSummaries', before);
+  assert.equal(patch.tasks.find((task: WorkItem) => task.id === 'a')?.title, 'Updated after 304');
+
+  // 5. After mutation, old ETag returns 200 with gzip when Accept-Encoding: gzip is sent.
+  const compressed = await app.request('/api/overview?compactConversations=1', {
+    headers: { ...headers, 'If-None-Match': etag, 'Accept-Encoding': 'gzip' },
+  });
+  assert.equal(compressed.status, 200);
+  assert.equal(compressed.headers.get('content-encoding'), 'gzip');
+  assert.notEqual(compressed.headers.get('etag'), etag);
 });

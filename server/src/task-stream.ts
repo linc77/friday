@@ -6,10 +6,27 @@ import { backgroundCommandActivity } from './task-background-commands.js';
 
 export const contentVersion = (task: WorkItem) => createHash('sha256').update(JSON.stringify(task)).digest('hex');
 
+const previewClip = (value: string, limit = 240) => value.length <= limit ? value : value.slice(0, limit);
+
 /** The sidebar needs identity, lifecycle and activity metadata, never another
  * thread's prompts, answers, attachments, approvals or queued input bodies. */
-export function taskSummary(task: WorkItem, sequence: number): WorkItem {
-  if (task.agent === 'friday') return task;
+export function taskSummary(task: WorkItem, sequence: number, options: { compactConversation?: boolean } = {}): WorkItem {
+  if (task.agent === 'friday') {
+    if (!options.compactConversation) return task;
+    const last = task.messages?.at(-1);
+    const previewMessage = last ? { id: last.id, role: last.role, text: previewClip(last.text), ...(last.at ? { at: last.at } : {}) } : undefined;
+    return {
+      ...task,
+      prompt: previewClip(task.prompt),
+      result: previewClip(task.result),
+      events: [],
+      messages: previewMessage ? [previewMessage] : undefined,
+      approvals: task.approvals.filter(approval => approval.state === 'pending'),
+      contentOmitted: true,
+      contentVersion: contentVersion(task),
+      contentSequence: sequence,
+    };
+  }
   const { prompt: _, result: _result, events: _events, messages: _messages, approvals: _approvals, feedback: _feedback, goal: _goal,
     runs, queue, gitOperation, gitOperations: _gitOperations, rewindOperation, rewindOperations: _rewindOperations,
     eventArchive: _archive, history, conversationHistory: _conversation, backgroundCommands: _backgroundCommands, nativeBackgroundWork: _nativeBackgroundWork, subagents: _subagents, ...metadata } = task;
@@ -27,11 +44,17 @@ export function taskSummary(task: WorkItem, sequence: number): WorkItem {
     ...(task.forkOperation ? { forkOperation: { ...task.forkOperation, expectedTurns: [], nativeResult: undefined, nativePrefix: undefined } } : {}),
     ...(history ? { history: { ...history, recent: [], touches: [], messageTouches: [] } } : {}) };
 }
-export function taskOverview(state: Workspace, session: string): Workspace {
+export function taskOverview(state: Workspace, session: string, options: { compactConversations?: boolean } = {}): Workspace {
   const { requests: _, usageSourceResetRequests: _sourceResets, usageSourceResetTail: _sourceTail, taskFeedbackRequests: _feedback, providerCreditResets: _creditResets, providerCreditAccounts: _creditAccounts, taskMetadataRequests: _metadataRequests, queueTail: _queue, assistantQueueTail: _assistantQueue, branchRequests: _branches, gitRequests: _git, changeRequestRequests: _changeRequests,
     changeRequestLinkRequests: _links, changeRequestWatchRequests: _watches,
     rewindRequests: _rewinds, forkRequests: _forks, taskSessionRequests: _sessionRequests, taskTransferRequests: _transferRequests, taskDelegations: _delegations, preparationRequests: _preparations, titleRequests: _titles, sidebarRequests: _sidebar, backgroundCommandRequests: _background, nativeTurnRequests: _nativeTurns, nativeBackgroundRequests: _nativeBackground, backgroundStopRequests: _backgroundStops, subagentStopRequests: _subagentStops, ...visible } = publicProviderState(state);
-  return { ...visible, requests: {}, taskStreamSession: session, tasks: state.tasks.map(task => taskSummary(task, state.revision)) };
+  // Keep the latest active/recent Friday conversation inline so cold-start default chat renders in 1 RTT.
+  let inlineConversationId: string | undefined;
+  if (options.compactConversations) {
+    inlineConversationId = state.tasks.findLast(task => task.agent === 'friday' && !task.archivedAt)?.id
+      ?? state.tasks.findLast(task => task.agent === 'friday')?.id;
+  }
+  return { ...visible, requests: {}, taskStreamSession: session, tasks: state.tasks.map(task => taskSummary(task, state.revision, { compactConversation: Boolean(options.compactConversations && task.id !== inlineConversationId) })) };
 }
 export type TaskSummaryPatch = { sessionId: string; sequence: number; tasks: WorkItem[]; removed: string[]; order?: string[] };
 export function overviewChange(previous: Workspace, next: Workspace): { snapshot: true } | { snapshot: false; patch: TaskSummaryPatch | null } {

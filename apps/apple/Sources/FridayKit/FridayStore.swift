@@ -79,6 +79,7 @@ final class FridayStore {
     var deviceId = ""
     var connected = false
     var notesSupported = false
+    private(set) var hasInitialSnapshot = false
     private(set) var taskHistoryGeneration = 0
     private(set) var taskStreamErrors: [String: String] = [:]
     var error: String?
@@ -89,6 +90,10 @@ final class FridayStore {
     let taskUndo = TaskActionUndo()
     let browserClientID=UUID()
     @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var streamConnecting = false
+    @ObservationIgnored private var overviewEtag: String?
+    @ObservationIgnored private var cachedDetailChecked: Set<String> = []
+    @ObservationIgnored private let snapshotCache: ClientSnapshotCache
     private let snapshotDecoding = TaskStreamDecoding()
     @ObservationIgnored private var taskStreamState = TaskStreamState()
     @ObservationIgnored private var taskSummaryIndex: [String: WorkItem] = [:]
@@ -115,7 +120,8 @@ final class FridayStore {
         return (outbox.map(\.note) + ideas.filter { !pendingIDs.contains($0.id) })
             .sorted { ($0.updatedAt ?? $0.createdAt) > ($1.updatedAt ?? $1.createdAt) }
     }
-    init(loadLocalState: Bool = true) {
+    init(loadLocalState: Bool = true, snapshotCache: ClientSnapshotCache = .shared) {
+        self.snapshotCache = snapshotCache
         guard loadLocalState else { noteStorageReady = true; return }
         do {
             let database = try ClientNoteDatabase.shared.get()
@@ -137,6 +143,7 @@ final class FridayStore {
                 if enabled != self.sidebarWorkingShelfEnabled { self.sidebarWorkingShelfEnabled = enabled }
             }
         }
+        restoreCachedSnapshot()
     }
     deinit {
         if let sidebarPreferenceObserver {NotificationCenter.default.removeObserver(sidebarPreferenceObserver)}
@@ -146,6 +153,33 @@ final class FridayStore {
     private func observeSidebarActivity() {
         let context = connectionIdentity + "\n" + (taskStreamSession ?? "legacy")
         sidebarInboxReturns.observe(sidebarWorkingShelfEnabled && snapshotIdentity == connectionIdentity ? tasks : nil, context: context, now: .now)
+    }
+    @discardableResult
+    func restoreCachedSnapshot() -> Bool {
+        let server = connection.server; let token = connection.token
+        guard !server.isEmpty, !token.isEmpty,
+              let cached = snapshotCache.loadOverview(server: server, token: token),
+              let state = try? JSONDecoder().decode(Snapshot.self, from: cached.data) else { return false }
+        let identity = connectionIdentity
+        taskStreamState.seedCached(state, scope: identity)
+        cachedDetailChecked = []
+        applySnapshotFields(state, identity: identity)
+        overviewEtag = cached.etag
+        hasInitialSnapshot = true
+        return true
+    }
+    private func clearCachedState(server: String, token: String) {
+        snapshotCache.clear(server: server, token: token)
+        overviewEtag = nil
+        cachedDetailChecked = []
+        if connection.server == server && connection.token == token {
+            taskStreamState = TaskStreamState()
+            snapshotIdentity = ""
+            ideas = []; tasks = []; projects = []; memories = []; agents = []; devices = []; deviceId = ""
+            taskStreamSession = nil
+            hasInitialSnapshot = false
+            taskChanges.invalidateAll()
+        }
     }
     func importSharedIdeas(flush: Bool = true) async {
         #if os(iOS)
@@ -170,9 +204,14 @@ final class FridayStore {
         #endif
         await importSharedIdeas(flush: false)
         let needsConnect = streamTask == nil || streamTask?.isCancelled == true || streamIdentity != connectionIdentity
+        // Avoid cancelling an in-flight cold-start initial connect when iOS
+        // transitions scenePhase from .inactive to .active right after launch.
+        if !fromBackground && !needsConnect && streamConnecting {
+            return
+        }
         #if os(iOS)
         if fromBackground && !needsConnect {
-            await connect(force: true)
+            await connect(force: true, preserveConnectedState: connected)
             return
         }
         #endif
@@ -210,14 +249,7 @@ final class FridayStore {
         }
     }
     #endif
-    func apply(_ state: Snapshot, sourceSession: String? = nil) {
-        let identity = connectionIdentity
-        if snapshotIdentity == identity, taskStreamState.session != sourceSession, taskStreamState.session != state.taskStreamSession { return }
-        let previousSession = taskStreamState.session
-        let previousHistoryGeneration = taskStreamState.historyGeneration
-        guard taskStreamState.accept(state, scope: identity) else { return }
-        if previousSession != taskStreamState.session { stopTaskStreams() }
-        if snapshotIdentity != identity || previousHistoryGeneration != taskStreamState.historyGeneration { taskViewHistories = TaskViewHistoryCache() }
+    private func applySnapshotFields(_ state: Snapshot, identity: String) {
         snapshotIdentity = identity
         ideas = state.ideas; tasks = state.tasks; projects = state.projects; memories = state.memories
         taskStreamSession = taskStreamState.session
@@ -260,17 +292,39 @@ final class FridayStore {
         if let version = state.notesVersion { notesSupported = version >= 1 }
         else if state.deviceId != nil { notesSupported = false }
         taskHistoryGeneration = taskStreamState.historyGeneration
+    }
+    func apply(_ state: Snapshot, sourceSession: String? = nil) {
+        let identity = connectionIdentity
+        if snapshotIdentity == identity, !taskStreamState.isSeededFromCache, taskStreamState.session != sourceSession, taskStreamState.session != state.taskStreamSession { return }
+        let previousSession = taskStreamState.session
+        let previousHistoryGeneration = taskStreamState.historyGeneration
+        guard taskStreamState.accept(state, scope: identity) else { return }
+        if previousSession != taskStreamState.session { stopTaskStreams() }
+        if snapshotIdentity != identity || previousHistoryGeneration != taskStreamState.historyGeneration { taskViewHistories = TaskViewHistoryCache() }
+        applySnapshotFields(state, identity: identity)
+        hasInitialSnapshot = true
+        snapshotCache.retainDetails(ids: Set(tasks.map(\.id)), server: connection.server, token: connection.token)
         taskStreamState.limitDetails(keeping: Set(taskLeases.keys))
         reconcileTaskStreams()
     }
-    func connect(force: Bool = false) async {
+    func connect(force: Bool = false, preserveConnectedState: Bool = false) async {
         guard force || streamTask == nil || streamTask?.isCancelled == true || streamIdentity != connectionIdentity else { return }
+        let switchedIdentity = streamIdentity != nil && streamIdentity != connectionIdentity
         TaskBrowserSessions.shared.reconcile(owner:browserClientID,connection:connectionIdentity)
-        streamTask?.cancel(); stopTaskStreams(); connected = false; notesSupported = false
+        streamTask?.cancel()
+        if !preserveConnectedState || switchedIdentity {
+            stopTaskStreams()
+            connected = false
+            notesSupported = false
+        }
         noteRetryTask?.cancel(); noteRetryTask = nil; noteRetryAttempt = 0
-        if streamIdentity != connectionIdentity {
+        if switchedIdentity {
             noteSyncTask?.cancel(); noteSyncTask = nil
             noteSyncSchedule.reset()
+            overviewEtag = nil
+            cachedDetailChecked = []
+            hasInitialSnapshot = false
+            _ = restoreCachedSnapshot()
         }
         noteSyncErrors.useScope(connectionIdentity)
         #if os(macOS)
@@ -279,6 +333,7 @@ final class FridayStore {
         }
         #endif
         streamIdentity = connectionIdentity
+        streamConnecting = true
         streamTask = Task {
             while !Task.isCancelled {
                 #if os(macOS)
@@ -287,28 +342,60 @@ final class FridayStore {
                 }
                 #endif
                 do {
-                    let identity = connectionIdentity; let source = taskStreamState.session
-                    let snapshot = try await overviewSnapshot()
+                    let identity = connectionIdentity; let server = connection.server; let token = connection.token; let source = taskStreamState.session
+                    let result = try await overviewSnapshot()
                     if Task.isCancelled || connectionIdentity != identity { return }
-                    apply(snapshot, sourceSession: source); connected = true; error = nil
+                    let currentSession: String?
+                    switch result {
+                    case .unchanged:
+                        taskStreamState.confirmCachedFresh()
+                        currentSession = taskStreamState.session
+                        hasInitialSnapshot = true
+                    case .updated(let snapshot, let rawData, let etag):
+                        overviewEtag = etag
+                        apply(snapshot, sourceSession: source)
+                        snapshotCache.saveOverview(rawData, etag: etag, server: server, token: token)
+                        currentSession = snapshot.taskStreamSession
+                    }
+                    connected = true; error = nil; streamConnecting = false
+                    reconcileTaskStreams()
                     #if os(iOS)
-                    Task { await HealthSync.shared.sync() }
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        await HealthSync.shared.sync()
+                    }
                     #endif
                     noteRetryAttempt = 0
-                    await flushOutbox()
+                    if !outbox.isEmpty { Task { await self.flushOutbox() } }
                     guard connectionIdentity == identity else { return }
-                    var request = try connection.request(snapshot.taskStreamSession == nil ? "/api/events?history=turns&compactItems=1&itemHistory=1" : "/api/overview/events"); request.timeoutInterval = 45
+                    let eventsPath: String
+                    if let currentSession {
+                        var query = URLComponents()
+                        var items = [URLQueryItem(name: "compactConversations", value: "1"), URLQueryItem(name: "session", value: currentSession)]
+                        if let etag = overviewEtag { items.append(URLQueryItem(name: "etag", value: etag)) }
+                        query.queryItems = items
+                        eventsPath = "/api/overview/events?" + (query.percentEncodedQuery ?? "")
+                    } else {
+                        eventsPath = "/api/events?history=turns&compactItems=1&itemHistory=1"
+                    }
+                    var request = try connection.request(eventsPath); request.timeoutInterval = 45
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ConnectionError.message("连接授权已失效，请重新配对") }
+                    let sseStatus = (response as? HTTPURLResponse)?.statusCode
+                    if sseStatus == 401 { clearCachedState(server: server, token: token) }
+                    guard sseStatus == 200 else { throw ConnectionError.message("连接授权已失效，请重新配对") }
                     let decoder = TaskStreamDecoding()
                     for try await line in bytes.sseLines {
                         if Task.isCancelled || connectionIdentity != identity { return }
-                        if let update = try await decoder.readWorkspace(line) {
+                        if let payload = try await decoder.readWorkspacePayload(line) {
                             if Task.isCancelled || connectionIdentity != identity { return }
-                            switch update {
-                            case .snapshot(let state): apply(state, sourceSession: snapshot.taskStreamSession)
+                            switch payload.update {
+                            case .snapshot(let state):
+                                overviewEtag = nil
+                                apply(state, sourceSession: currentSession)
+                                snapshotCache.saveOverview(payload.data, etag: nil, server: server, token: token)
                             case .summaries(let patch):
+                                overviewEtag = nil
                                 if !applyTaskSummaryPatch(patch, scope: identity) { throw ConnectionError.message("任务列表已改变，正在重新加载。") }
                             }
                         }
@@ -316,6 +403,8 @@ final class FridayStore {
                     connected = false
                 } catch {
                     if Task.isCancelled { return }
+                    streamConnecting = false
+                    stopTaskStreams()
                     connected = false; self.error = error.localizedDescription
                 }
                 try? await Task.sleep(for: .seconds(3))
@@ -325,18 +414,47 @@ final class FridayStore {
     func refresh() async {
         let server = connection.server; let token = connection.token; let source = taskStreamState.session
         do {
-            let state = try await overviewSnapshot()
-            guard connection.server == server, connection.token == token else { return }; apply(state, sourceSession: source); error = nil
+            let result = try await overviewSnapshot()
+            guard connection.server == server, connection.token == token else { return }
+            switch result {
+            case .unchanged:
+                hasInitialSnapshot = true; error = nil
+            case .updated(let state, let rawData, let etag):
+                overviewEtag = etag
+                apply(state, sourceSession: source); error = nil
+                snapshotCache.saveOverview(rawData, etag: etag, server: server, token: token)
+            }
         } catch { if connection.server == server, connection.token == token { self.error = error.localizedDescription } }
     }
-    private func overviewSnapshot() async throws -> Snapshot {
-        let (data, response) = try await URLSession.shared.data(for: connection.request("/api/overview"))
-        if (response as? HTTPURLResponse)?.statusCode == 404 {
-            let legacy = try await connection.data("/api/state?history=turns&compactItems=1&itemHistory=1")
-            return try await snapshotDecoding.decode(Snapshot.self, from: legacy)
+    private enum OverviewFetchResult {
+        case unchanged
+        case updated(Snapshot, data: Data, etag: String?)
+    }
+    private func overviewSnapshot() async throws -> OverviewFetchResult {
+        let server = connection.server; let token = connection.token
+        var req = try connection.request("/api/overview?compactConversations=1")
+        if snapshotIdentity == connectionIdentity, let etag = overviewEtag {
+            req.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ConnectionError.message((try? JSONDecoder().decode(APIError.self, from: data).error) ?? "服务暂时无法响应") }
-        return try await snapshotDecoding.decode(Snapshot.self, from: data)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode
+        if status == 304, snapshotIdentity == connectionIdentity {
+            return .unchanged
+        }
+        if status == 401 {
+            clearCachedState(server: server, token: token)
+            throw ConnectionError.message((try? JSONDecoder().decode(APIError.self, from: data).error) ?? "连接授权已失效，请重新配对")
+        }
+        if status == 404 {
+            let legacy = try await connection.data("/api/state?history=turns&compactItems=1&itemHistory=1")
+            let decoded = try await snapshotDecoding.decode(Snapshot.self, from: legacy)
+            return .updated(decoded, data: legacy, etag: nil)
+        }
+        guard status == 200 else { throw ConnectionError.message((try? JSONDecoder().decode(APIError.self, from: data).error) ?? "服务暂时无法响应") }
+        let etag = http?.value(forHTTPHeaderField: "ETag")
+        let decoded = try await snapshotDecoding.decode(Snapshot.self, from: data)
+        return .updated(decoded, data: data, etag: etag)
     }
     @discardableResult
     func applyTaskSummaryPatch(_ patch: TaskSummaryPatch, scope: String) -> Bool {
@@ -346,6 +464,7 @@ final class FridayStore {
         revision = patch.sequence
         observeSidebarActivity()
         taskViewHistories.retain(Set(tasks.map(\.id)))
+        for id in patch.removed { snapshotCache.removeDetail(id, server: connection.server, token: connection.token) }
         reconcileTaskStreams()
         return true
     }
@@ -359,7 +478,18 @@ final class FridayStore {
     func taskRevision(_ id: String) -> Int { taskChanges.revision(id) }
     func taskDetail(_ id: String) -> WorkItem? {
         _ = taskChanges.revision(id)
-        return taskStreamState.task(id, summary: taskSummaryIndex[id], scope: connectionIdentity)
+        if let existing = taskStreamState.task(id, summary: taskSummaryIndex[id], scope: connectionIdentity) {
+            return existing
+        }
+        if taskSummaryIndex[id]?.contentOmitted == true, !cachedDetailChecked.contains(id) {
+            cachedDetailChecked.insert(id)
+            if let data = snapshotCache.loadDetail(id, server: connection.server, token: connection.token),
+               let frame = try? JSONDecoder().decode(TaskDetailSnapshot.self, from: data),
+               taskStreamState.seedCachedDetail(frame, for: id, summaries: tasks, scope: connectionIdentity) {
+                return taskStreamState.task(id, summary: taskSummaryIndex[id], scope: connectionIdentity)
+            }
+        }
+        return nil
     }
     func taskViewHistory(_ id: String, scope: String) -> TaskViewHistoryCache.Entry? {
         guard let task = taskDetail(id) else { return nil }; return taskViewHistories.load(task: task, scope: scope)
@@ -394,6 +524,7 @@ final class FridayStore {
     private func runTaskStream(_ id: String, token: UUID, identity: String, session: String) async {
         let component = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~")); let encoded = id.addingPercentEncoding(withAllowedCharacters: component) ?? id
         let route = "/api/tasks/" + encoded
+        let server = connection.server; let authToken = connection.token
         func current() -> Bool { !Task.isCancelled && connectionIdentity == identity && taskStreamState.session == session && taskStreams[id]?.token == token && tasks.contains { $0.id == id } }
         defer { if taskStreams[id]?.token == token { taskStreams.removeValue(forKey: id) } }
         while current() {
@@ -407,12 +538,17 @@ final class FridayStore {
                 if status == 404 {
                     let removal = try? await decoder.decode(TaskDetailRemoval.self, from: data)
                     guard current() else { return }
-                    if let removal, taskStreamState.accept(removal, for: id, scope: identity) { taskStreamErrors.removeValue(forKey: id); taskChanges.invalidate([id]); return }
+                    if let removal, taskStreamState.accept(removal, for: id, scope: identity) {
+                        snapshotCache.removeDetail(id, server: server, token: authToken)
+                        taskStreamErrors.removeValue(forKey: id); taskChanges.invalidate([id]); return
+                    }
                 }
                 guard status == 200 else { throw ConnectionError.message((try? JSONDecoder().decode(APIError.self, from: data).error) ?? "任务进展暂时无法加载") }
                 let frame = try await decoder.decode(TaskDetailSnapshot.self, from: data)
                 guard current() else { return }
-                _ = applyTaskDetail(frame, for: id, scope: identity)
+                if applyTaskDetail(frame, for: id, scope: identity) {
+                    snapshotCache.saveDetail(data, id: id, server: server, token: authToken)
+                }
                 if taskStreamErrors[id] != nil { taskStreamErrors.removeValue(forKey: id) }
                 var query = URLComponents(); query.queryItems = [URLQueryItem(name: "session", value: session), URLQueryItem(name: "itemHistory", value: "1")]
                 if let version = taskStreamState.version(id) { query.queryItems?.append(URLQueryItem(name: "version", value: version)) }
@@ -422,13 +558,19 @@ final class FridayStore {
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ConnectionError.message("任务进展暂时无法加载") }
                 for try await line in bytes.sseLines {
                     guard current() else { return }
-                    if let update = try await decoder.readDetail(line) {
+                    if let payload = try await decoder.readDetailPayload(line) {
                         guard current() else { return }
-                        switch update {
+                        switch payload.update {
                         case .snapshot(let frame):
-                            _ = applyTaskDetail(frame, for: id, scope: identity)
+                            if applyTaskDetail(frame, for: id, scope: identity) {
+                                snapshotCache.saveDetail(payload.data, id: id, server: server, token: authToken)
+                            }
                             if taskStreamErrors[id] != nil { taskStreamErrors.removeValue(forKey: id) }
-                        case .removed(let removal): if taskStreamState.accept(removal, for: id, scope: identity) { taskStreamErrors.removeValue(forKey: id); taskChanges.invalidate([id]); return }
+                        case .removed(let removal):
+                            if taskStreamState.accept(removal, for: id, scope: identity) {
+                                snapshotCache.removeDetail(id, server: server, token: authToken)
+                                taskStreamErrors.removeValue(forKey: id); taskChanges.invalidate([id]); return
+                            }
                         }
                     }
                 }

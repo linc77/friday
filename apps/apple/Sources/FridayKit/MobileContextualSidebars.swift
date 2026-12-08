@@ -59,12 +59,23 @@ struct MobileConversationSidebar: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if conversations.isEmpty {
-                        EmptyPanel(
-                            icon: query.isEmpty ? FridaySymbols.chat : "magnifyingglass",
-                            title: query.isEmpty ? "还没有对话" : "没有找到对话",
-                            subtitle: query.isEmpty ? "开始一段新的对话，想到什么直接说。" : "试试其他关键词。"
-                        )
-                        .padding(.top, 24)
+                        if query.isEmpty && !store.hasInitialSnapshot && store.error == nil && !store.connection.token.isEmpty {
+                            VStack(spacing: 10) {
+                                ProgressView()
+                                Text(friday: "正在同步对话…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 48)
+                        } else {
+                            EmptyPanel(
+                                icon: query.isEmpty ? FridaySymbols.chat : "magnifyingglass",
+                                title: query.isEmpty ? "还没有对话" : "没有找到对话",
+                                subtitle: query.isEmpty ? "开始一段新的对话，想到什么直接说。" : "试试其他关键词。"
+                            )
+                            .padding(.top, 24)
+                        }
                     } else {
                         ForEach(conversations) { item in
                             let isSelected = !startingNew && selectedID == item.id

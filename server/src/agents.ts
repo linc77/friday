@@ -11,8 +11,14 @@ export function findExecutable(command: string): string | null {
   }
   return null;
 }
+const agentsCacheTTL = 30_000;
+let cachedAgents: { path: string; expires: number; value: AgentInfo[] } | undefined;
+
 export function discoverAgents(): AgentInfo[] {
-  return [
+  const pathKey = process.env.PATH ?? '';
+  const now = Date.now();
+  if (cachedAgents && cachedAgents.path === pathKey && cachedAgents.expires > now) return cachedAgents.value;
+  const value = [
     ['codex', 'Codex', '可选任务执行工具；账号、模型与运行配置见「Providers → Codex」'],
     ['claude', 'Claude Code', '可选任务执行工具；账号、模型与运行配置见「Providers → Claude」'],
     ['pi', 'Pi', '可选任务执行工具；原生 RPC 会话、模型与权限配置见「Providers → Pi」'],
@@ -20,4 +26,6 @@ export function discoverAgents(): AgentInfo[] {
     const executable = findExecutable(id);
     return { id, name, description, installed: executable !== null, executable, executableSupported: ['codex', 'claude', 'pi'].includes(id) };
   });
+  cachedAgents = { path: pathKey, expires: now + agentsCacheTTL, value };
+  return value;
 }
