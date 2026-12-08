@@ -50,6 +50,7 @@ public struct FridayRootView: View {
     @State private var taskSidebarVisible = true
     @State private var settingsSidebarVisible = true
     @State private var mobileSettingsSection: MobileSettingsSection = .connection
+    @State private var wasInBackground = false
     #endif
     #if os(macOS)
     @State private var taskSidebarWidth: Double = 250
@@ -174,15 +175,23 @@ public struct FridayRootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             #if os(iOS)
-            if phase == .background {FridayClientLifecycle.enteredBackground()}
-            if phase == .active {FridayClientLifecycle.cancelQuit()}
-            #endif
-            if phase == .active {
-                #if os(iOS)
-                Task { await HealthSync.shared.sync() }
-                #endif
-                Task { await store.importSharedIdeas(); await store.connect() }
+            if phase == .background {
+                wasInBackground = true
+                FridayClientLifecycle.enteredBackground()
+                store.syncOutboxInBackground()
             }
+            if phase == .active {
+                let fromBackground = wasInBackground
+                wasInBackground = false
+                FridayClientLifecycle.cancelQuit()
+                Task { await HealthSync.shared.sync() }
+                Task { await store.handleSceneDidBecomeActive(fromBackground: fromBackground) }
+            }
+            #else
+            if phase == .active {
+                Task { await store.handleSceneDidBecomeActive(fromBackground: false) }
+            }
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .fridayOpenConversation)) { note in
             if let id = note.object as? String { UserDefaults.standard.removeObject(forKey: "friday.openConversation"); openConversation(id) }

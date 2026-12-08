@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 @Observable
@@ -96,11 +99,17 @@ final class FridayStore {
     @ObservationIgnored private var taskLeases: [String: Set<UUID>] = [:]
     @ObservationIgnored private var taskStreams: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var noteSyncTask: Task<Void, Never>?
-    @ObservationIgnored private var flushing = false
+    @ObservationIgnored private var noteRetryTask: Task<Void, Never>?
+    @ObservationIgnored private var noteFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var noteSyncSchedule = NoteSyncSchedule()
+    @ObservationIgnored private var noteRetryAttempt = 0
     @ObservationIgnored private var noteStorageReady = false
     @ObservationIgnored private var noteStorageLoadFailed = false
     @ObservationIgnored private var retryNoteImageUploads: Set<String> = []
     @ObservationIgnored private var noteSyncState = NoteSyncState()
+    #if os(iOS)
+    @ObservationIgnored private var backgroundSyncTaskID: UIBackgroundTaskIdentifier = .invalid
+    #endif
     var notes: [Idea] {
         let pendingIDs = Set(outbox.map(\.id))
         return (outbox.map(\.note) + ideas.filter { !pendingIDs.contains($0.id) })
@@ -138,21 +147,69 @@ final class FridayStore {
         let context = connectionIdentity + "\n" + (taskStreamSession ?? "legacy")
         sidebarInboxReturns.observe(sidebarWorkingShelfEnabled && snapshotIdentity == connectionIdentity ? tasks : nil, context: context, now: .now)
     }
-    func importSharedIdeas() async {
+    func importSharedIdeas(flush: Bool = true) async {
         #if os(iOS)
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "FridayAppGroup") as? String,
-              let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return }
-        let directory = root.appendingPathComponent("Ideas", isDirectory: true)
-        for url in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: url), let idea = try? JSONDecoder().decode(OutboxIdea.self, from: data) else { continue }
-            var pending = outbox
-            if !pending.contains(where: { $0.id == idea.id }) { pending.append(idea) }
-            guard persistOutbox(pending) else { continue }
-            try? FileManager.default.removeItem(at: url)
+        if let group = Bundle.main.object(forInfoDictionaryKey: "FridayAppGroup") as? String,
+           !group.isEmpty,
+           let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {
+            let directory = root.appendingPathComponent("Ideas", isDirectory: true)
+            for url in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: url), let idea = try? JSONDecoder().decode(OutboxIdea.self, from: data) else { continue }
+                var pending = outbox
+                if !pending.contains(where: { $0.id == idea.id }) { pending.append(idea) }
+                guard persistOutbox(pending) else { continue }
+                try? FileManager.default.removeItem(at: url)
+            }
         }
-        await flushOutbox()
+        if flush, !outbox.isEmpty { await flushOutbox() }
         #endif
     }
+    func handleSceneDidBecomeActive(fromBackground: Bool) async {
+        #if os(iOS)
+        endBackgroundNoteSync()
+        #endif
+        await importSharedIdeas(flush: false)
+        let needsConnect = streamTask == nil || streamTask?.isCancelled == true || streamIdentity != connectionIdentity
+        #if os(iOS)
+        if fromBackground && !needsConnect {
+            await connect(force: true)
+            return
+        }
+        #endif
+        if needsConnect || !connected {
+            await connect(force: !connected && !needsConnect)
+            return
+        }
+        await refresh()
+        if !outbox.isEmpty {
+            noteRetryAttempt = 0
+            await flushOutbox()
+        }
+    }
+    #if os(iOS)
+    private func endBackgroundNoteSync() {
+        guard backgroundSyncTaskID != .invalid else { return }
+        let id = backgroundSyncTaskID
+        backgroundSyncTaskID = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+    func syncOutboxInBackground() {
+        guard !outbox.isEmpty || noteFlushTask != nil || noteSyncTask != nil else { return }
+        endBackgroundNoteSync()
+        backgroundSyncTaskID = UIApplication.shared.beginBackgroundTask(withName: "FridayNoteSync") { [weak self] in
+            Task { @MainActor [weak self] in self?.endBackgroundNoteSync() }
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.endBackgroundNoteSync() }
+            self.noteSyncTask?.cancel()
+            self.noteSyncTask = nil
+            self.noteRetryTask?.cancel()
+            self.noteRetryTask = nil
+            await self.flushOutbox()
+        }
+    }
+    #endif
     func apply(_ state: Snapshot, sourceSession: String? = nil) {
         let identity = connectionIdentity
         if snapshotIdentity == identity, taskStreamState.session != sourceSession, taskStreamState.session != state.taskStreamSession { return }
@@ -210,6 +267,11 @@ final class FridayStore {
         guard force || streamTask == nil || streamTask?.isCancelled == true || streamIdentity != connectionIdentity else { return }
         TaskBrowserSessions.shared.reconcile(owner:browserClientID,connection:connectionIdentity)
         streamTask?.cancel(); stopTaskStreams(); connected = false; notesSupported = false
+        noteRetryTask?.cancel(); noteRetryTask = nil; noteRetryAttempt = 0
+        if streamIdentity != connectionIdentity {
+            noteSyncTask?.cancel(); noteSyncTask = nil
+            noteSyncSchedule.reset()
+        }
         noteSyncErrors.useScope(connectionIdentity)
         #if os(macOS)
         if connection.token.isEmpty {
@@ -232,9 +294,10 @@ final class FridayStore {
                     #if os(iOS)
                     Task { await HealthSync.shared.sync() }
                     #endif
+                    noteRetryAttempt = 0
                     await flushOutbox()
                     guard connectionIdentity == identity else { return }
-                    var request = try connection.request(snapshot.taskStreamSession == nil ? "/api/events?history=turns&compactItems=1&itemHistory=1" : "/api/overview/events"); request.timeoutInterval = 86_400
+                    var request = try connection.request(snapshot.taskStreamSession == nil ? "/api/events?history=turns&compactItems=1&itemHistory=1" : "/api/overview/events"); request.timeoutInterval = 45
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ConnectionError.message("连接授权已失效，请重新配对") }
@@ -399,15 +462,31 @@ final class FridayStore {
         return persistOutbox(pending)
     }
     func scheduleNoteSync(immediately: Bool = false, noteID: String? = nil) {
+        noteSyncSchedule.request(noteID: noteID)
+        noteRetryTask?.cancel(); noteRetryTask = nil; noteRetryAttempt = 0
         noteSyncTask?.cancel()
+        if immediately {
+            noteSyncTask = nil
+            Task { await self.drainScheduledNoteSync() }
+            return
+        }
         noteSyncTask = Task {
-            if !immediately {
-                do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
-            }
+            do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
             guard !Task.isCancelled else { return }
             // Later keystrokes may cancel the debounce, never an active upload.
             noteSyncTask = nil
-            await flushOutbox(noteID: noteID)
+            await self.drainScheduledNoteSync()
+        }
+    }
+    private func scheduleNoteSyncRetry(for identity: String) {
+        noteRetryTask?.cancel()
+        let delay = NoteSyncState.retryDelaySeconds(attempt: noteRetryAttempt)
+        noteRetryAttempt += 1
+        noteRetryTask = Task {
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard !Task.isCancelled, self.connectionIdentity == identity, self.connected, !self.outbox.isEmpty else { return }
+            self.noteRetryTask = nil
+            await self.flushOutbox()
         }
     }
     @discardableResult
@@ -426,72 +505,98 @@ final class FridayStore {
     }
     func persistPendingNotes() { persistOutbox(outbox) }
     func flushOutbox(noteID: String? = nil) async {
-        guard !flushing, connected, noteStorageReady else { return }
-        noteSyncErrors.useScope(connectionIdentity)
-        guard notesSupported else {
-            for note in outbox where noteID == nil || note.id == noteID {
-                noteSyncErrors[note.id] = "请先更新 Friday 主机以支持笔记。内容已保存在本机，更新后会继续同步。"
-            }
+        noteSyncSchedule.request(noteID: noteID)
+        await drainScheduledNoteSync()
+    }
+    private func drainScheduledNoteSync() async {
+        guard connected, noteStorageReady else { return }
+        if let existing = noteFlushTask {
+            await existing.value
             return
         }
-        flushing = true; defer { flushing = false }
         let identity = connectionIdentity
-        noteSyncState.useScope(identity)
-        var pass = NoteSyncPass()
-        var syncError: String?
-        while let draft = pass.next(in: outbox, noteID: noteID) {
-            guard connectionIdentity == identity, !Task.isCancelled else { return }
-            // Commit the request before sending it. Later edits must not replace
-            // its body/idempotency key until the host acknowledges this attempt.
-            let prepared = NoteSyncState.preparing(draft)
-            if prepared != draft {
-                var pending = outbox
-                if let index = pending.firstIndex(where: { $0.id == draft.id }) { pending[index] = prepared }
-                guard persistOutbox(pending) else { syncError = error; break }
-            }
-            guard let upload = prepared.pendingUpload else { break }
-            let idea = upload.note
-            do {
-                let knownImages = snapshotIdentity == connectionIdentity && !retryNoteImageUploads.contains(idea.id)
-                    ? Set(ideas.flatMap { ($0.images ?? []).map(\.id) }) : []
-                for image in idea.images ?? [] {
-                    if knownImages.contains(image.id) { continue }
-                    // Content IDs make uploading cached images safe to retry.
-                    if let data = IdeaImageCache.localData(image.id) {
-                        _ = try await connection.data("/api/idea-images", method: "POST", body: ["id": image.id, "name": image.name, "data": data.base64EncodedString()])
-                        guard connectionIdentity == identity, !Task.isCancelled else { return }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.noteFlushTask = nil }
+            self.noteSyncErrors.useScope(identity)
+            guard self.notesSupported else {
+                while let filter = self.noteSyncSchedule.takeNext() {
+                    for note in self.outbox where filter.matches(note.id) {
+                        self.noteSyncErrors[note.id] = "请先更新 Friday 主机以支持笔记。内容已保存在本机，更新后会继续同步。"
                     }
                 }
-                var body: [String: Any] = ["id": idea.id, "text": idea.text, "title": idea.title ?? "", "images": (idea.images ?? []).map { ["id": $0.id, "name": $0.name, "mediaType": $0.mediaType] }]
-                if !idea.createdAt.isEmpty { body["createdAt"] = idea.createdAt }
-                if let version = upload.expectedUpdatedAt { body["expectedUpdatedAt"] = version; body["editId"] = upload.editId }
-                let path = upload.expectedUpdatedAt == nil ? "/api/ideas" : "/api/ideas/\(idea.id)"
-                let saved = try await connection.decode(Idea.self, path, method: upload.expectedUpdatedAt == nil ? "POST" : "PUT", body: body)
-                guard connectionIdentity == identity, !Task.isCancelled else { return }
-                if let index = ideas.firstIndex(where: { $0.id == saved.id }) { ideas[index] = saved } else { ideas.insert(saved, at: 0) }
-                var pending = outbox
-                if let index = pending.firstIndex(where: { $0.id == idea.id }) {
-                    if let remaining = NoteSyncState.remaining(pending[index], after: upload, saved: saved) { pending[index] = remaining }
-                    else { pending.remove(at: index) }
+                return
+            }
+            self.noteSyncState.useScope(identity)
+            var shouldRetry = false
+            var syncError: String?
+            while self.connected, self.noteStorageReady, self.connectionIdentity == identity, !Task.isCancelled,
+                  let filter = self.noteSyncSchedule.takeNext() {
+                var pass = NoteSyncPass()
+                while let draft = pass.next(in: self.outbox, filter: filter) {
+                    guard self.connectionIdentity == identity, !Task.isCancelled else { return }
+                    // Commit the request before sending it. Later edits must not replace
+                    // its body/idempotency key until the host acknowledges this attempt.
+                    let prepared = NoteSyncState.preparing(draft)
+                    if prepared != draft {
+                        var pending = self.outbox
+                        if let index = pending.firstIndex(where: { $0.id == draft.id }) { pending[index] = prepared }
+                        guard self.persistOutbox(pending) else { syncError = self.error; break }
+                    }
+                    guard let upload = prepared.pendingUpload else { break }
+                    let idea = upload.note
+                    do {
+                        let knownImages = self.snapshotIdentity == self.connectionIdentity && !self.retryNoteImageUploads.contains(idea.id)
+                            ? Set(self.ideas.flatMap { ($0.images ?? []).map(\.id) }) : []
+                        for image in idea.images ?? [] {
+                            if knownImages.contains(image.id) { continue }
+                            // Content IDs make uploading cached images safe to retry.
+                            if let data = IdeaImageCache.localData(image.id) {
+                                _ = try await self.connection.data("/api/idea-images", method: "POST", body: ["id": image.id, "name": image.name, "data": data.base64EncodedString()])
+                                guard self.connectionIdentity == identity, !Task.isCancelled else { return }
+                            }
+                        }
+                        var body: [String: Any] = ["id": idea.id, "text": idea.text, "title": idea.title ?? "", "images": (idea.images ?? []).map { ["id": $0.id, "name": $0.name, "mediaType": $0.mediaType] }]
+                        if !idea.createdAt.isEmpty { body["createdAt"] = idea.createdAt }
+                        if let version = upload.expectedUpdatedAt { body["expectedUpdatedAt"] = version; body["editId"] = upload.editId }
+                        let path = upload.expectedUpdatedAt == nil ? "/api/ideas" : "/api/ideas/\(idea.id)"
+                        let saved = try await self.connection.decode(Idea.self, path, method: upload.expectedUpdatedAt == nil ? "POST" : "PUT", body: body)
+                        guard self.connectionIdentity == identity, !Task.isCancelled else { return }
+                        if let index = self.ideas.firstIndex(where: { $0.id == saved.id }) { self.ideas[index] = saved } else { self.ideas.insert(saved, at: 0) }
+                        var pending = self.outbox
+                        if let index = pending.firstIndex(where: { $0.id == idea.id }) {
+                            if let remaining = NoteSyncState.remaining(pending[index], after: upload, saved: saved) { pending[index] = remaining }
+                            else { pending.remove(at: index) }
+                        }
+                        guard self.persistOutbox(pending) else { syncError = self.error; break }
+                        self.noteSyncState.acknowledge(upload, saved: saved)
+                        self.noteSyncErrors[idea.id] = nil
+                        self.retryNoteImageUploads.remove(idea.id)
+                        self.noteRetryAttempt = 0
+                    } catch {
+                        // A legacy host may have lost an independent image file. The
+                        // next retry re-uploads local originals even if metadata exists.
+                        self.retryNoteImageUploads.insert(idea.id)
+                        guard self.connectionIdentity == identity, !Task.isCancelled else { return }
+                        let statusCode = (error as? ConnectionError)?.statusCode
+                        let retryable = NoteSyncState.isRetryableError(statusCode: statusCode)
+                        pass.fail(idea.id, message: error.localizedDescription, retryable: retryable)
+                        self.noteSyncErrors[idea.id] = error.localizedDescription
+                    }
                 }
-                guard persistOutbox(pending) else { syncError = error; break }
-                noteSyncState.acknowledge(upload, saved: saved)
-                noteSyncErrors[idea.id] = nil
-                retryNoteImageUploads.remove(idea.id)
-            } catch {
-                // A legacy host may have lost an independent image file. The
-                // next retry re-uploads local originals even if metadata exists.
-                retryNoteImageUploads.insert(idea.id)
-                guard connectionIdentity == identity, !Task.isCancelled else { return }
-                pass.fail(idea.id, message: error.localizedDescription)
-                noteSyncErrors[idea.id] = error.localizedDescription
+                if pass.hasRetryableFailure { shouldRetry = true }
+                await self.refresh()
+                guard self.connectionIdentity == identity else { return }
+            }
+            // Storage/connection errors remain global; individual upload failures
+            // are shown by the note editor and its info panel only.
+            if let syncError { self.error = syncError }
+            if shouldRetry, !self.outbox.isEmpty, self.connected {
+                self.scheduleNoteSyncRetry(for: identity)
             }
         }
-        await refresh()
-        guard connectionIdentity == identity else { return }
-        // Storage/connection errors remain global; individual upload failures
-        // are shown by the note editor and its info panel only.
-        if let syncError { error = syncError }
+        noteFlushTask = task
+        await task.value
     }
     func deleteNote(_ idea: Idea) async -> Bool {
         if ideas.contains(where: { $0.id == idea.id }) {

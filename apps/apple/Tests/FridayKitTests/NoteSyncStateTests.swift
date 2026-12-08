@@ -107,6 +107,50 @@ struct NoteSyncStateTests {
         precondition(NoteSyncState.preparing(legacy[0]).pendingUpload?.editId == "stable-key")
         state.useScope("other-host")
         precondition(state.version(for: "note", basedOn: "v0") == "v0", "Acknowledgements cannot leak between connections")
-        print("Note sync: continuous edits, exact replay after restart, image pins, conflict isolation and legacy decoding passed")
+
+        // Coalescing schedule keeps earlier notes when another note is edited or a flush is active.
+        var schedule = NoteSyncSchedule()
+        precondition(schedule.isEmpty)
+        schedule.request(noteID: "note-a")
+        schedule.request(noteID: "note-b")
+        precondition(schedule.takeNext() == .ids(["note-a", "note-b"]))
+        precondition(schedule.takeNext() == nil)
+        schedule.request(noteID: "note-a")
+        schedule.request(noteID: nil)
+        precondition(schedule.takeNext() == .all)
+
+        // Deduplicated image lists from the server still match submitted drafts.
+        let duplicateSubmitted = Idea(id: "dup", text: "body ", createdAt: "2026-01-01T00:00:00.000Z", taskId: nil, title: "t ", updatedAt: nil, images: [image, image])
+        let deduplicatedSaved = Idea(id: "dup", text: "body", createdAt: "2026-01-01T00:00:00.000Z", taskId: nil, title: "t", updatedAt: "2026-01-01T00:00:01.000Z", images: [image])
+        precondition(NoteSyncState.sameContent(deduplicatedSaved, duplicateSubmitted))
+
+        // Retry classification retries transient failures and leaves conflicts/deletions alone.
+        precondition(NoteSyncState.isRetryableError(statusCode: nil))
+        precondition(NoteSyncState.isRetryableError(statusCode: 408))
+        precondition(NoteSyncState.isRetryableError(statusCode: 429))
+        precondition(NoteSyncState.isRetryableError(statusCode: 503))
+        precondition(!NoteSyncState.isRetryableError(statusCode: 409))
+        precondition(!NoteSyncState.isRetryableError(statusCode: 404))
+        precondition(!NoteSyncState.isRetryableError(statusCode: 400))
+        precondition(NoteSyncState.retryDelaySeconds(attempt: 0) == 2)
+        precondition(NoteSyncState.retryDelaySeconds(attempt: 5) == 30)
+        var conflictPass = NoteSyncPass()
+        conflictPass.fail("conflict", message: "409", retryable: false)
+        precondition(!conflictPass.hasRetryableFailure)
+        conflictPass.fail("transient", message: "timeout", retryable: true)
+        precondition(conflictPass.hasRetryableFailure)
+
+        // Remote updates refresh open editors without clobbering local typing or reverting to stale snapshots.
+        let localOpen = Idea(id: "open", text: "hello ", createdAt: "2026-01-01T00:00:00.000Z", taskId: nil, title: "T", updatedAt: "2026-01-01T00:00:01.000Z", images: [])
+        let trimmedEcho = Idea(id: "open", text: "hello", createdAt: "2026-01-01T00:00:00.000Z", taskId: nil, title: "T", updatedAt: "2026-01-01T00:00:02.000Z", images: [])
+        let remoteEdit = Idea(id: "open", text: "updated on pc", createdAt: "2026-01-01T00:00:00.000Z", taskId: nil, title: "T", updatedAt: "2026-01-01T00:00:03.000Z", images: [])
+        let staleRemote = Idea(id: "open", text: "older version", createdAt: "2026-01-01T00:00:00.000Z", taskId: nil, title: "T", updatedAt: "2026-01-01T00:00:00.500Z", images: [])
+        precondition(NoteSyncState.remoteUpdateAction(remote: trimmedEcho, localVersion: localOpen.updatedAt, localNote: localOpen, hasLocalChanges: false, isPending: false) == .advanceMetadata)
+        precondition(NoteSyncState.remoteUpdateAction(remote: remoteEdit, localVersion: localOpen.updatedAt, localNote: localOpen, hasLocalChanges: false, isPending: false) == .replaceContent)
+        precondition(NoteSyncState.remoteUpdateAction(remote: staleRemote, localVersion: localOpen.updatedAt, localNote: localOpen, hasLocalChanges: false, isPending: false) == .ignore)
+        precondition(NoteSyncState.remoteUpdateAction(remote: remoteEdit, localVersion: localOpen.updatedAt, localNote: localOpen, hasLocalChanges: true, isPending: false) == .ignore)
+        precondition(NoteSyncState.remoteUpdateAction(remote: remoteEdit, localVersion: localOpen.updatedAt, localNote: localOpen, hasLocalChanges: false, isPending: true) == .ignore)
+
+        print("Note sync: continuous edits, exact replay after restart, image pins, conflict isolation, coalescing, retries and remote refresh passed")
     }
 }
