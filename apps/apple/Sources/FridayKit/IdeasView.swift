@@ -67,13 +67,23 @@ struct InboxView: View {
                     NavigationStack {
                         Group {
                             if creating || activeNote != nil {
-                                IdeaDetailView(store: store, initial: creating ? nil : activeNote, delegate: { idea in
-                                    creating = false
-                                    delegate(idea)
-                                }, close: {
-                                    creating = false
-                                    selected = nil
-                                })
+                                IdeaDetailView(
+                                    store: store,
+                                    initial: creating ? nil : activeNote,
+                                    hasDraft: hasDraft,
+                                    newNoteAction: {
+                                        selected = nil
+                                        creating = true
+                                    },
+                                    delegate: { idea in
+                                        creating = false
+                                        delegate(idea)
+                                    },
+                                    close: {
+                                        creating = false
+                                        selected = nil
+                                    }
+                                )
                                 .id(creating ? "new" : (activeNote?.id ?? "empty"))
                             } else {
                                 EmptyPanel(
@@ -93,10 +103,12 @@ struct InboxView: View {
                                     sidebarVisible.toggle()
                                 }
                             }
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button(friday: hasDraft ? "继续草稿" : "新建笔记", systemImage: "square.and.pencil") {
-                                    selected = nil
-                                    creating = true
+                            if !mobileLayout.hasVerticalBar || (!creating && activeNote == nil) {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button(friday: hasDraft ? "继续草稿" : "新建笔记", systemImage: "square.and.pencil") {
+                                        selected = nil
+                                        creating = true
+                                    }
                                 }
                             }
                         }
@@ -307,6 +319,11 @@ struct IdeaDetailView: View {
     let isFullScreen: Bool
     let fullScreenTransitioning: Bool
     let toggleFullScreen: (() -> Void)?
+    #if os(iOS)
+    let hasDraft: Bool
+    let newNoteAction: (() -> Void)?
+    @Environment(\.fridayMobileLayout) private var mobileLayout
+    #endif
     @State private var draft: IdeaDraft
     @State private var baseline: IdeaDraft
     @State private var savedID: String?
@@ -323,6 +340,7 @@ struct IdeaDetailView: View {
     #endif
     private var draftKey: String { "friday.noteDraft." + (initial?.id ?? "new") }
     private var current: Idea? { store.notes.first { $0.id == (savedID ?? initial?.id) } ?? initial }
+    private var remoteNote: Idea? { (savedID ?? initial?.id).flatMap { id in store.ideas.first { $0.id == id } } }
     private var hasContent: Bool { !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.images.isEmpty }
     private var hasChanges: Bool { draft.title != baseline.title || draft.text != baseline.text || draft.images != baseline.images }
     private var pending: Bool { store.outbox.contains { $0.id == current?.id } }
@@ -334,10 +352,14 @@ struct IdeaDetailView: View {
     }
 
     init(store: FridayStore, initial: Idea?, isFullScreen: Bool = false, fullScreenTransitioning: Bool = false,
-         toggleFullScreen: (() -> Void)? = nil, delegate: @escaping (Idea) -> Void, close: @escaping () -> Void) {
+         toggleFullScreen: (() -> Void)? = nil, hasDraft: Bool = false, newNoteAction: (() -> Void)? = nil,
+         delegate: @escaping (Idea) -> Void, close: @escaping () -> Void) {
         self.store = store; self.initial = initial; self.delegate = delegate; self.close = close
         self.isFullScreen = isFullScreen; self.fullScreenTransitioning = fullScreenTransitioning
         self.toggleFullScreen = toggleFullScreen
+        #if os(iOS)
+        self.hasDraft = hasDraft; self.newNoteAction = newNoteAction
+        #endif
         let key = "friday.noteDraft." + (initial?.id ?? "new")
         let recovered = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(IdeaDraft.self, from: $0) }
         var value = recovered ?? IdeaDraft(initial)
@@ -367,19 +389,76 @@ struct IdeaDetailView: View {
                 }.padding(14).background(.orange.opacity(0.08))
             }
             if let localError { Text(localError).font(.caption).foregroundStyle(.orange).padding(12).textSelection(.enabled) }
-            if !conflicted, let syncError { Text(fridayString: syncError).font(.caption).foregroundStyle(.orange).padding(12).textSelection(.enabled) }
+            if !conflicted, let syncError {
+                HStack {
+                    Text(fridayString: syncError).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    if pending && store.connected, let id = current?.id {
+                        Spacer()
+                        Button(friday: "重试同步") { store.scheduleNoteSync(immediately: true, noteID: id) }
+                            .buttonStyle(FridayButtonStyle(compact: true))
+                    }
+                }.padding(12)
+            }
             editor
         }
         #if os(iOS)
-        // Respect the keyboard safe area so the same bar sits at the bottom
-        // while reading and directly above the keyboard while editing.
-        .safeAreaInset(edge: .bottom, spacing: 0) { mobileToolbar }
+        // On iPhone Duo vertical-rail layouts, move note actions into the trailing rail to keep
+        // the full editor height clear; otherwise dock them above the keyboard / bottom edge.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !mobileLayout.hasVerticalBar {
+                mobileToolbar
+            }
+        }
+        .toolbar {
+            if mobileLayout.hasVerticalBar {
+                if let newNoteAction {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(friday: hasDraft ? "继续草稿" : "新建笔记", systemImage: "square.and.pencil", action: newNoteAction)
+                    }
+                    if #available(iOS 26.0, *) {
+                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Button { titleFocused = false; showPhotoPicker = true } label: {
+                            FridaySymbolLabel(friday: "照片图库", systemImage: "photo")
+                        }
+                        Button { titleFocused = false; showImageImporter = true } label: {
+                            FridaySymbolLabel(friday: "选择文件", systemImage: "folder")
+                        }
+                    } label: {
+                        FridaySymbolImage(systemName: "photo.on.rectangle")
+                    } primaryAction: {
+                        titleFocused = false
+                        showPhotoPicker = true
+                    }
+                    .accessibilityLabel(Text(friday: "添加图片"))
+                    .disabled(importingImages)
+
+                    Button(action: delegateCurrentNote) {
+                        FridaySymbolImage(systemName: current?.taskId == nil ? "arrow.up.right" : FridaySymbols.chat)
+                    }
+                    .accessibilityLabel(Text(fridayString: current?.taskId == nil ? "交给 Friday" : "打开对话"))
+                    .disabled(!canDelegateNote)
+
+                    Button { showingNoteInfo = true } label: {
+                        FridaySymbolImage(systemName: "info.circle")
+                    }
+                    .accessibilityLabel(Text(friday: "笔记信息"))
+                    .accessibilityValue(Text(fridayString: noteSyncDescription))
+                }
+            }
+        }
         .sheet(isPresented: $showingNoteInfo) { mobileNoteInfo }
         #endif
         .onAppear {
+            applyRemoteUpdate(remoteNote)
             _ = autosave()
             if initial == nil { titleFocused = true }
         }
+        .onChange(of: remoteNote) { _, remote in applyRemoteUpdate(remote) }
+        .onChange(of: pending) { _, isPending in if !isPending { applyRemoteUpdate(remoteNote) } }
         .onDisappear { _ = autosave(immediately: true) }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { _ = autosave(immediately: true) }
@@ -528,6 +607,9 @@ struct IdeaDetailView: View {
                         .foregroundStyle(.secondary)
                 } label: { Text(friday: "同步状态") }
                 if let syncError { Text(fridayString: syncError).foregroundStyle(.orange) }
+                if pending && !conflicted && store.connected, let id = current?.id {
+                    Button(friday: "重试同步") { store.scheduleNoteSync(immediately: true, noteID: id) }
+                }
             }
             .navigationTitle(Text(friday: "笔记信息"))
             .navigationBarTitleDisplayMode(.inline)
@@ -654,9 +736,12 @@ struct IdeaDetailView: View {
             let acknowledged = IdeaDraft(remote)
             // A previous offline save can finish syncing while this editor stays open.
             // Advance only if the host still contains the content we last saved.
+            let acknowledgedImages = NoteSyncState.normalizedImages(acknowledged.images)
+            let baselineImages = NoteSyncState.normalizedImages(baseline.images)
             if acknowledged.title == baseline.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 && acknowledged.text == baseline.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                && acknowledged.images == baseline.images {
+                && acknowledgedImages.count == baselineImages.count
+                && zip(acknowledgedImages, baselineImages).allSatisfy({ $0.id == $1.id && $0.name == $1.name }) {
                 version = remote.updatedAt ?? remote.createdAt
             }
         }
@@ -674,6 +759,49 @@ struct IdeaDetailView: View {
         if initial == nil { UserDefaults.standard.removeObject(forKey: "friday.ideaDraft") }
         store.scheduleNoteSync(immediately: immediately, noteID: id)
         return true
+    }
+
+    private func applyRemoteUpdate(_ remote: Idea?) {
+        guard let remote else { return }
+        let normalizedRemote = Idea(
+            id: remote.id,
+            text: IdeaBodyDocument.includingLegacyImages(remote.text, images: remote.images ?? []),
+            createdAt: remote.createdAt,
+            taskId: remote.taskId,
+            title: remote.title,
+            updatedAt: remote.updatedAt,
+            images: remote.images
+        )
+        let localNote = Idea(
+            id: draft.id,
+            text: draft.text,
+            createdAt: draft.createdAt,
+            taskId: draft.taskId,
+            title: draft.title,
+            updatedAt: draft.expectedUpdatedAt,
+            images: draft.images
+        )
+        switch NoteSyncState.remoteUpdateAction(
+            remote: normalizedRemote,
+            localVersion: draft.expectedUpdatedAt,
+            localNote: localNote,
+            hasLocalChanges: hasChanges,
+            isPending: pending
+        ) {
+        case .ignore:
+            return
+        case .advanceMetadata:
+            let version = remote.updatedAt ?? remote.createdAt
+            draft.expectedUpdatedAt = version
+            draft.taskId = remote.taskId
+            baseline.expectedUpdatedAt = version
+            baseline.taskId = remote.taskId
+        case .replaceContent:
+            let updated = IdeaDraft(remote)
+            draft = updated
+            baseline = updated
+            UserDefaults.standard.removeObject(forKey: draftKey)
+        }
     }
 }
 
