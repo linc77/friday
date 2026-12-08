@@ -13,7 +13,7 @@ final class ServiceController: ObservableObject {
     private var stoppedForUpdate = false
     private var barrierHeld = false
     private var directory: URL {
-        URL(fileURLWithPath: FridayHome.dataDirectory(), isDirectory: true)
+        FridayHome.dataDirectoryURL()
     }
     var isDevelopment: Bool {
         let env = ProcessInfo.processInfo.environment
@@ -169,7 +169,7 @@ final class ServiceController: ObservableObject {
         if stoppedForUpdate { stoppedForUpdate = false; try? service.register() }
     }
     func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
-    func openLogs() { NSWorkspace.shared.open(URL(fileURLWithPath: FridayHome.logs(), isDirectory: true)) }
+    func openLogs() { NSWorkspace.shared.open(URL(fileURLWithPath: FridayHome.logs(), isDirectory: true).resolvingSymlinksInPath()) }
     private nonisolated static func launchctl(_ arguments: [String]) async -> Int32 {
         await run("/bin/launchctl", arguments)
     }

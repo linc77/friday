@@ -18,6 +18,8 @@ struct FridayHomeTests {
         precondition(resolved == root + "/data")
         let token = try String(contentsOfFile: resolved + "/owner-token", encoding: .utf8)
         precondition(token == "synthetic-token")
+        let entries = try files.contentsOfDirectory(at: FridayHome.dataDirectoryURL(environment: [:], home: home), includingPropertiesForKeys: nil)
+        precondition(entries.map(\.lastPathComponent).contains("owner-token"))
         let custom = ["FRIDAY_HOME": home + "/custom"]
         precondition(FridayHome.dataDirectory(environment: custom, home: home) == home + "/custom/data")
         precondition(FridayHome.logs(environment: custom, home: home) == home + "/custom/logs")

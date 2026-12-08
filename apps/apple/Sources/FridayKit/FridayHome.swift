@@ -14,6 +14,9 @@ public enum FridayHome {
            !FileManager.default.fileExists(atPath: directory), FileManager.default.fileExists(atPath: legacy) { return legacy }
         return directory
     }
+    public static func dataDirectoryURL(environment: [String: String] = ProcessInfo.processInfo.environment, home: String = NSHomeDirectory()) -> URL {
+        URL(fileURLWithPath: dataDirectory(environment: environment, home: home), isDirectory: true).resolvingSymlinksInPath()
+    }
     public static func logs(environment: [String: String] = ProcessInfo.processInfo.environment, home: String = NSHomeDirectory()) -> String {
         (environment["FRIDAY_DATA_DIR"] ?? root(environment: environment, home: home)) + "/logs"
     }
