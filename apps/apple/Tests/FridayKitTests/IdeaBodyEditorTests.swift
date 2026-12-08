@@ -53,6 +53,24 @@ struct IdeaBodyEditorTests {
         delegate.history.redo()
         precondition(IdeaBodyDocument.capture(view.attributedString()).text == pasted.text, "Redo restores the inline image")
 
+        let htmlImage = "<img src='blob:unavailable-after-copy'>"
+        for html in [htmlImage, "前\(htmlImage)<a href='https://example.com/page'>网页</a>"] {
+            board.clearContents()
+            let item = NSPasteboardItem()
+            item.setString("<meta charset='utf-8'>" + html, forType: .html)
+            item.setData(png, forType: .png)
+            precondition(board.writeObjects([item]))
+            view.setSelectedRange(NSRange(location: 0, length: view.attributedString().length))
+            delegate.history.beginUndoGrouping()
+            precondition(view.readSelection(from: board))
+            delegate.history.endUndoGrouping()
+            let captured = IdeaBodyDocument.capture(view.attributedString())
+            precondition(captured.images.map(\.id) == [image.id], "Paste must store the original PNG bytes even if the HTML image URL has expired")
+            let imageMarker = IdeaBodyDocument.marker(captured.images[0])
+            let expected = html == htmlImage ? imageMarker : "前\(imageMarker)[网页](https://example.com/page)"
+            precondition(captured.text == expected, "Keep text and links around the pasted image")
+        }
+
         let rich = NSMutableAttributedString(string: "文字\n")
         let external = NSTextAttachment()
         external.fileWrapper = FileWrapper(regularFileWithContents: png)

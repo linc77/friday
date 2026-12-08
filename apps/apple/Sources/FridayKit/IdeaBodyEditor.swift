@@ -148,7 +148,7 @@ enum IdeaBodyDocument {
 final class IdeaNativeTextView: NSTextView {
     var existingImages: [IdeaImage] = []
     var onError: (String) -> Void = { _ in }
-    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.rtfd, .rtf, .html, .png, .tiff, .fileURL, .URL, .string] }
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.rtfd, .rtf, .html] + TaskImagePasteboard.readableTypes + [.URL, .string] }
     override func readSelection(from pasteboard: NSPasteboard) -> Bool {
         do {
             guard let value = try Self.pastedContent(pasteboard) else { return false }
@@ -167,16 +167,19 @@ final class IdeaNativeTextView: NSTextView {
                     content = rich; break
                 }
             }
-            if content == nil, let path = item.string(forType: .fileURL), let url = URL(string: path), url.isFileURL,
-               (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType?.conforms(to: .image)) == true {
-                let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
-                guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 30 * 1024 * 1024 else { throw ConnectionError.message("请选择小于 30 MB 的图片。") }
-                let image = try IdeaImageCache.importImage(Data(contentsOf: url), name: url.lastPathComponent)
-                content = NSAttributedString(attachment: IdeaTextAttachment(image))
-            }
-            if content == nil, let data = item.data(forType: .png) ?? item.data(forType: .tiff) {
-                let image = try IdeaImageCache.importImage(data, name: "粘贴的图片")
-                content = NSAttributedString(attachment: IdeaTextAttachment(image))
+            // HTML can contain a broken-image glyph for a clipboard-local URL.
+            // Use the original bytes for a single image, retaining surrounding rich text.
+            let richText = content?.string ?? ""
+            let attachmentRanges = richText.ranges(of: "\u{FFFC}")
+            if attachmentRanges.count <= 1, let image = try pastedImage(item) {
+                let original = NSAttributedString(attachment: IdeaTextAttachment(image))
+                if let contentWithImage = content, let range = attachmentRanges.first {
+                    let mixed = NSMutableAttributedString(attributedString: contentWithImage)
+                    mixed.replaceCharacters(in: NSRange(range, in: richText), with: original)
+                    content = mixed
+                } else {
+                    content = original
+                }
             }
             if content == nil, let string = item.string(forType: .string) ?? item.string(forType: .URL) { content = NSAttributedString(string: string) }
             if let content {
@@ -185,6 +188,22 @@ final class IdeaNativeTextView: NSTextView {
             }
         }
         return result.length == 0 ? nil : result
+    }
+
+    private static func pastedImage(_ item: NSPasteboardItem) throws -> IdeaImage? {
+        if let path = item.string(forType: .fileURL), let url = URL(string: path), url.isFileURL,
+           (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType?.conforms(to: .image)) == true {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 30 * 1024 * 1024 else { throw ConnectionError.message("请选择小于 30 MB 的图片。") }
+            return try IdeaImageCache.importImage(Data(contentsOf: url), name: url.lastPathComponent)
+        }
+        for type in [.png, .tiff] + item.types where UTType(type.rawValue)?.conforms(to: .image) == true {
+            if let data = item.data(forType: type) {
+                return try IdeaImageCache.importImage(data, name: "粘贴的图片")
+            }
+        }
+        return nil
     }
 }
 
