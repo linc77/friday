@@ -239,7 +239,7 @@ final class FridayStore {
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ConnectionError.message("连接授权已失效，请重新配对") }
                     let decoder = TaskStreamDecoding()
-                    for try await line in bytes.lines {
+                    for try await line in bytes.sseLines {
                         if Task.isCancelled || connectionIdentity != identity { return }
                         if let update = try await decoder.readWorkspace(line) {
                             if Task.isCancelled || connectionIdentity != identity { return }
@@ -357,7 +357,7 @@ final class FridayStore {
                 request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 let (bytes, response) = try await URLSession.shared.bytes(for: request)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ConnectionError.message("任务进展暂时无法加载") }
-                for try await line in bytes.lines {
+                for try await line in bytes.sseLines {
                     guard current() else { return }
                     if let update = try await decoder.readDetail(line) {
                         guard current() else { return }

@@ -1,5 +1,6 @@
 import type { Hono, Handler } from 'hono';
 import { streamSSE } from 'hono/streaming';
+import { stringifySSEJson } from './sse-json.js';
 import type { Auth } from './auth.js';
 import type { Engine } from './engine.js';
 import type { TaskHostBrowsers } from './task-host-browser.js';
@@ -61,7 +62,7 @@ export function installTaskHostBrowserAPI(app: Hono<{ Variables: { device: strin
           const value = await attached.mailbox.next(); if (!value || ended) break;
           // Hono closes the stream if the downstream cannot accept one bounded frame in time.
           const timeout = setTimeout(close, 5000);
-          try { await stream.writeSSE({ event: value.type, data: JSON.stringify(value) }); } finally { clearTimeout(timeout); }
+          try { await stream.writeSSE({ event: value.type, data: stringifySSEJson(value) }); } finally { clearTimeout(timeout); }
           if (value.type === 'gone') break;
         }
       } finally { clearInterval(heartbeat); engine.off('closing', close); await attached.detach(); }

@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
+import { stringifySSEJson } from './sse-json.js';
 import type { Engine } from './engine.js';
 import type { Auth } from './auth.js';
 import { TaskGitContexts, gitRefreshInterval } from './git-context.js';
@@ -32,8 +33,8 @@ export function installTaskStreamAPI(app: Hono<{ Variables: { device: string } }
           dirty = false; const state = { ...await overview(), deviceId: c.get('device') }; nextGit = Date.now() + gitRefreshInterval;
           if (ended || !auth.identify(token)) break;
           const change = previous ? overviewChange(previous, state) : { snapshot: true as const };
-          if (change.snapshot) await stream.writeSSE({ event: 'snapshot', id: String(state.revision), data: JSON.stringify(state) });
-          else if (change.patch) await stream.writeSSE({ event: 'taskSummaries', id: String(state.revision), data: JSON.stringify({ ...change.patch, serial: state.taskStreamSerial }) });
+          if (change.snapshot) await stream.writeSSE({ event: 'snapshot', id: String(state.revision), data: stringifySSEJson(state) });
+          else if (change.patch) await stream.writeSSE({ event: 'taskSummaries', id: String(state.revision), data: stringifySSEJson({ ...change.patch, serial: state.taskStreamSerial }) });
           previous = state;
           await stream.sleep(150);
         } else {
@@ -85,8 +86,8 @@ export function installTaskStreamAPI(app: Hono<{ Variables: { device: string } }
           if (dirty || Date.now() >= nextGit) {
             dirty = false; const frame = await snapshot(id, itemHistory); nextGit = Date.now() + gitRefreshInterval;
             if (ended || !auth.identify(bearer)) break;
-            if ('removed' in frame) { await stream.writeSSE({ event: 'taskRemoved', data: JSON.stringify(frame) }); break; }
-            if (frame.version !== previous) { await stream.writeSSE({ event: 'taskSnapshot', id: String(frame.sequence), data: JSON.stringify(frame) }); previous = frame.version; }
+            if ('removed' in frame) { await stream.writeSSE({ event: 'taskRemoved', data: stringifySSEJson(frame) }); break; }
+            if (frame.version !== previous) { await stream.writeSSE({ event: 'taskSnapshot', id: String(frame.sequence), data: stringifySSEJson(frame) }); previous = frame.version; }
             else await stream.writeSSE({ event: 'heartbeat', data: '{}' });
             await stream.sleep(150);
           } else {

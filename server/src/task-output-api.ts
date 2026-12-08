@@ -1,5 +1,6 @@
 import type { Hono, Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
+import { stringifySSEJson } from './sse-json.js';
 import type { Engine } from './engine.js';
 import type { Auth } from './auth.js';
 import { taskEventDetail } from './task-output.js';
@@ -39,7 +40,7 @@ export function installTaskOutputAPI(app: Hono<{ Variables: { device: string } }
           if (dirty) {
             dirty = false;
             const value = await frame();
-            const encoded = JSON.stringify(value);
+            const encoded = stringifySSEJson(value);
             if (encoded !== previous) { await stream.writeSSE({ event: 'output', data: encoded }); previous = encoded; }
             if (!value.running) break;
             // Only the latest bounded tail is held. Slow subscribers never
@@ -51,7 +52,7 @@ export function installTaskOutputAPI(app: Hono<{ Variables: { device: string } }
           }
         }
       } catch (error) {
-        if (!ended && auth.identify(bearer)) await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: error instanceof Error ? error.message : '输出不可用' }) });
+        if (!ended && auth.identify(bearer)) await stream.writeSSE({ event: 'error', data: stringifySSEJson({ error: error instanceof Error ? error.message : '输出不可用' }) });
       } finally { clearInterval(heartbeat); unsubscribe(); engine.off('change', changed); engine.off('closing', closed); }
     });
   };

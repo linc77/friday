@@ -98,9 +98,15 @@ import Foundation
             precondition((response as? HTTPURLResponse)?.statusCode == 200)
             let decoder = TaskStreamDecoding()
             var output = TaskOutputStream(); var count = 0
-            for try await line in bytes.lines {
+            for try await line in bytes.sseLines {
                 switch route {
-                case "overview": if try await decoder.readWorkspace(line) != nil { count += 1 }
+                case "overview":
+                    if let update = try await decoder.readWorkspace(line) {
+                        count += 1
+                        if case .snapshot(let state) = update {
+                            precondition(state.ideas.first?.text == "第一行\u{2028}第二行\u{2029}第三行\u{0085}完成", "SSE line reader must preserve U+2028/U+2029/U+0085 inside JSON payloads")
+                        }
+                    }
                 case "task": if try await decoder.readDetail(line) != nil { count += 1 }
                 case "output": if let value = try output.read(line) { count += 1; precondition(value.text.contains("你好 🚀")) }
                 case "live":
@@ -117,9 +123,10 @@ import Foundation
                             precondition((reply as? HTTPURLResponse)?.statusCode == 204, "Native timeline must receive the running text before completion is released")
                         } else { precondition(count == 2 && frame.task.status == "completed") }
                     }
+                default: preconditionFailure("Unexpected route \(route)")
                 }
             }
-            precondition(count == 2, "Actual AsyncBytes.lines must deliver both \(route) frames without empty SSE lines")
+            precondition(count == 2, "Actual sseLines must deliver both \(route) frames without empty SSE lines")
         }
     }
 }

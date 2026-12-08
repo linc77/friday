@@ -168,7 +168,7 @@ struct TaskHostBrowserTransport {
                         let (bytes,response)=try await transport.session.bytes(for:request)
                         guard let http=response as? HTTPURLResponse,http.statusCode==200 else{error="主机会话已变化或连接被拒绝，请核对后重新打开";return}
                         var parser=TaskHostBrowserStream(task:task,tab:tabID,generation:generation)
-                        for try await line in bytes.lines {
+                        for try await line in bytes.sseLines {
                             guard !Task.isCancelled,lifetime==lease else{return}
                             guard let event=try parser.read(line) else{continue}
                             if event.type=="gone" {error="主机标签已关闭，请重新打开";return}

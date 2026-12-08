@@ -86,7 +86,7 @@ struct TaskCommandOutputView: View {
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw TaskOutputError.historyChanged }
                     var decoder = TaskOutputStream()
-                    for try await line in bytes.lines {
+                    for try await line in bytes.sseLines {
                         guard !Task.isCancelled, currentOutputScope(scope, store) else { return }
                         if let value = try decoder.read(line) {
                             guard scope.accepts(value) else { throw TaskOutputError.historyChanged }

@@ -11,6 +11,7 @@ import { installTaskHostBrowserAPI } from './task-host-browser-api.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { streamSSE } from 'hono/streaming';
+import { stringifySSEJson } from './sse-json.js';
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, basename } from 'node:path';
@@ -231,7 +232,7 @@ export function createAPI(engine: Engine, auth: Auth, agents = discoverAgents, i
           const currentGit = JSON.stringify(state.tasks.map(task => [task.id, task.git]));
           if (stateChanged || currentGit !== previousGit) {
             const transport = c.req.query('history') === 'turns' ? await engine.conversationHistory.snapshot(state, c.req.query('compactItems') === '1', c.req.query('itemHistory') === '1') : state;
-            await stream.writeSSE({ event: 'snapshot', id: String(state.revision), data: JSON.stringify({ ...(c.req.query('compactItems') === '1' ? compactTaskOutputs(transport) : transport), serviceId: auth.serviceId }) });
+            await stream.writeSSE({ event: 'snapshot', id: String(state.revision), data: stringifySSEJson({ ...(c.req.query('compactItems') === '1' ? compactTaskOutputs(transport) : transport), serviceId: auth.serviceId }) });
             previousGit = currentGit;
           } else await stream.writeSSE({ event: 'heartbeat', data: '{}' });
         } else await stream.writeSSE({ event: 'heartbeat', data: '{}' });

@@ -179,3 +179,26 @@ test('A paused Codex token burst reaches the selected task before completion and
   assert.equal(wire.filter(entry => entry.method === 'turn/start').length, 1, 'reconnecting a viewer must not execute the task again');
   assert.equal(wire.find(entry => entry.method === 'turn/start').params.summary, 'detailed');
 });
+
+test('Overview SSE escapes Unicode line separators in JSON payloads while preserving text', async t => {
+  const { app, headers } = await setup(t);
+  const text = '心智模型\u2028第一性原理\u2029知识内化\u0085完成';
+  const created = await app.request('/api/ideas', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'unicode-breaks-idea', title: '', text }) });
+  assert.equal(created.status, 201);
+  const response = await app.request('/api/overview/events', { headers });
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  t.after(() => reader.cancel().catch(() => {}));
+  let raw = '';
+  while (!raw.includes('\n\n')) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    raw += decoder.decode(chunk.value, { stream: true });
+  }
+  assert.ok(!/[\u0085\u2028\u2029]/.test(raw), 'SSE wire output must not contain raw Unicode line separators');
+  const dataLine = raw.split('\n').find(line => line.startsWith('data:'));
+  assert.ok(dataLine);
+  const payload = JSON.parse(dataLine.slice(5));
+  assert.equal(payload.ideas.find((item: any) => item.id === 'unicode-breaks-idea')?.text, text);
+});

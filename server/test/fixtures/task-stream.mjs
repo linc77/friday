@@ -2,7 +2,8 @@ import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 
 const task = {id:'a',title:'a',prompt:'',projectId:null,cwd:'/project',agent:'codex',mode:'code',status:'completed',createdAt:'',updatedAt:'',durableId:null,threadId:null,turnId:null,result:'body',events:[],approvals:[],artifact:null,contentVersion:'v1'};
-const snapshot = {revision:1,ideas:[],projects:[],memories:[],tasks:[{...task,contentOmitted:true}],taskStreamSession:'service',taskStreamSerial:1};
+const ideaWithUnicodeBreaks = {id:'idea-1',title:'Unicode breaks',text:'第一行\u2028第二行\u2029第三行\u0085完成',createdAt:'2026-10-18T00:00:00Z',updatedAt:'2026-10-18T00:00:00Z'};
+const snapshot = {revision:1,ideas:[ideaWithUnicodeBreaks],projects:[],memories:[],tasks:[{...task,contentOmitted:true}],taskStreamSession:'service',taskStreamSerial:1};
 const output = {taskId:'a',eventId:'command',epoch:'epoch',text:'你好 🚀\n',truncated:false,running:true};
 const data = {
   overview:[['snapshot',snapshot],['taskSummaries',{sessionId:'service',sequence:2,serial:2,tasks:[],removed:[]}]],
