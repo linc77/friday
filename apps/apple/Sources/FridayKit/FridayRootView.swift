@@ -324,7 +324,7 @@ private struct FridaySidebar: View, Equatable {
                     navigation.section = item
                 } label: {
                     HStack(spacing: 9) {
-                        FridaySidebarSymbolImage(systemName: item.icon, selected: selected)
+                        FridaySidebarSymbolImage(systemName: item.icon, motion: item == .settings ? .rotate : .drawOn)
                             .font(.system(size: 13.5, weight: .regular))
                             .frame(width: 18)
                         Text(fridayString: item.rawValue)

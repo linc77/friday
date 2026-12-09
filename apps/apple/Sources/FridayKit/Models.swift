@@ -168,6 +168,19 @@ struct WorkItem: Codable, Identifiable, Equatable {
     var isPinned: Bool { pinnedAt != nil }
     var isArchived: Bool { archivedAt != nil }
     var pendingApprovals: [Approval] { approvals.filter { $0.state == "pending" } }
+    var statusText: String {
+        switch status {
+        case "queued": "排队中"
+        case "running": "执行中"
+        case "waiting": "等待确认"
+        case "needs_project": "等待选择目录"
+        case "completed": "已完成"
+        case "failed": "失败"
+        case "cancelled": "已取消"
+        case "interrupted": "已中断"
+        default: status
+        }
+    }
 }
 
 struct Snapshot: Decodable {
@@ -265,4 +278,4 @@ struct NoteUpload: Codable, Equatable {
 struct PairingCode: Decodable { let code: String; let expiresAt: String }
 struct PairedDevice: Decodable { let id: String; let token: String }
 struct IDResponse: Decodable { let id: String }
-struct APIError: Decodable { let error: String }
+struct APIError: Decodable { let error: String; var reason: String? = nil; var retryAt: Double? = nil }

@@ -341,7 +341,7 @@ struct ConversationDetailView: View {
                 do {
                     let input = try await Task.detached(priority: .userInitiated) { try TaskAttachmentImport.read(url) }.value
                     guard input.isImage else { continue }
-                    let image = try IdeaImageCache.stage(data: input.data, name: input.name, mediaType: input.mediaType)
+                    let image = try IdeaImageCache.importImage(input.data, name: input.name)
                     if !images.contains(where: { $0.id == image.id }) { images.append(image) }
                 } catch {
                     sendError = error.localizedDescription
@@ -479,7 +479,7 @@ private struct MessageBubbleView: View {
                                                 .foregroundStyle(.tertiary)
                                         }
                                         if let output = tool.output, !output.isEmpty {
-                                            Text(verbatim: output.prefix(600))
+                                            Text(verbatim: String(output.prefix(600)))
                                                 .font(.caption2.monospaced())
                                                 .foregroundStyle(FridayTheme.secondaryText)
                                                 .lineLimit(6)
@@ -664,8 +664,10 @@ private struct ApprovalCardView: View {
                 .buttonStyle(FridayButtonStyle(compact: true))
                 .disabled(busy || !store.connected)
 
-                Button(fridayString: isQuestion ? "提交回答" : "批准") {
+                Button {
                     submit(decision: "accept")
+                } label: {
+                    Text(fridayString: isQuestion ? "提交回答" : "批准")
                 }
                 .buttonStyle(FridayButtonStyle(prominent: true, compact: true))
                 .disabled(busy || !store.connected || (isQuestion && approval.questions.allSatisfy { (answers[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }))

@@ -178,8 +178,10 @@ struct ConversationSidebar: View {
         }
         .buttonStyle(ConversationRowButtonStyle(selected: isSelected))
         .contextMenu {
-            Button(fridayString: item.isPinned ? "取消置顶" : "置顶") {
+            Button {
                 Task { await store.updateTask(item.id, changes: ["pinned": !item.isPinned]) }
+            } label: {
+                Text(fridayString: item.isPinned ? "取消置顶" : "置顶")
             }
             Button(friday: "重命名…") {
                 renameText = item.title
