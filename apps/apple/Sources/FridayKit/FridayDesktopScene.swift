@@ -19,7 +19,6 @@ public struct FridayDesktopScene: Scene {
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .commands {
-            FridayConversationCommands()
             CommandGroup(replacing: .appSettings) {
                 Button(friday: "设置…") {
                     navigation.section = .settings
@@ -28,31 +27,6 @@ public struct FridayDesktopScene: Scene {
                 .keyboardShortcut(",", modifiers: .command)
                 .environment(\.locale, language.locale)
             }
-        }
-    }
-}
-
-private struct FridayNewConversationKey: FocusedValueKey {
-    typealias Value = () -> Void
-}
-
-extension FocusedValues {
-    var newFridayConversation: (() -> Void)? {
-        get { self[FridayNewConversationKey.self] }
-        set { self[FridayNewConversationKey.self] = newValue }
-    }
-}
-
-private struct FridayConversationCommands: Commands {
-    @FocusedValue(\.newFridayConversation) private var newConversation
-    @FridayPreference(FridayPreferenceKeys.language) private var language: FridayLanguage = .chinese
-
-    var body: some Commands {
-        CommandGroup(replacing: .newItem) {
-            Button(friday: "新对话") { newConversation?() }
-                .keyboardShortcut("n", modifiers: .command)
-                .disabled(newConversation == nil)
-                .environment(\.locale, language.locale)
         }
     }
 }

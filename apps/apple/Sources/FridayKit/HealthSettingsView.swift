@@ -92,7 +92,7 @@ struct HealthSettingsView: View {
                 Text(fridayString: state?.pushConfigured == true ? "主机已配置推送" : "主机尚未配置 APNs，分享仍会保存在对话中")
                     .font(.caption).foregroundStyle(.secondary)
                 if let delivery = state?.deliveries.last { Text(fridayString: delivery.statusText).font(.caption); if let reason = delivery.error { Text(fridayString: reason).font(.caption).foregroundStyle(.secondary) } }
-                Text(friday: "锁屏通知只提示分享已准备好，不展示健康数字。点开后进入「健康与作息」对话。")
+                Text(friday: "锁屏通知只提示分享已准备好，不展示健康数字。点开后进入 Friday 主对话。")
                     .font(.caption).foregroundStyle(.secondary)
             } header: { Text(friday: "手机通知") }
             if let source = selectedSource {

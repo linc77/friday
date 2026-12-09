@@ -136,10 +136,10 @@ test('Direct conversation can explicitly request a project, release the queue, a
   faux.setResponses([
     ctx => { assert.match(JSON.stringify(ctx), /explicitly delegated/); return fauxAssistantMessage(fauxToolCall('read_file', { projectId: 'existing', path: 'draft.md' }), { stopReason: 'toolUse' }); },
     ctx => { assert.match(JSON.stringify(ctx), /ENOENT/); return fauxAssistantMessage([{ type: 'text', text: '请选择要保存文件的目录。' }, fauxToolCall('friday_request_workspace', { reason: '需要你选择保存文件的目录' })], { stopReason: 'toolUse' }); },
-    fauxAssistantMessage(fauxToolCall('save_idea', { text: '下周整理笔记，先不执行' }), { stopReason: 'toolUse' }),
-    fauxAssistantMessage('记下了。'),
     ctx => { const data = JSON.stringify(ctx); assert.match(data, /请创建 draft.md/); assert.ok(data.includes(project)); return fauxAssistantMessage(fauxToolCall('write_file', { path: 'draft.md', content: 'Friday owns this conversation.' }), { stopReason: 'toolUse' }); },
     fauxAssistantMessage('已创建 draft.md。'),
+    fauxAssistantMessage(fauxToolCall('save_idea', { text: '下周整理笔记，先不执行' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('记下了。'),
   ]);
   let engine = await new Engine(directory, executor, options).open(); const auth = new Auth(directory);
   let app = createAPI(engine, auth, () => []);
@@ -154,9 +154,6 @@ test('Direct conversation can explicitly request a project, release the queue, a
     const conversationId = state.tasks[0].conversationId;
     assert.equal(state.tasks[0].mode, 'auto'); assert.equal(state.tasks[0].artifact, null); assert.equal(faux.state.callCount, 2);
     await engine.close(); engine = await new Engine(directory, executor, options).open(); app = createAPI(engine, auth, () => []);
-    const capture = await request('/api/tasks', { prompt: '下周整理笔记，先记下不要执行', requestId: 'capture' });
-    const captureId = (await capture.json()).id;
-    await until(engine, s => s.tasks.find(t => t.id === captureId)?.status === 'completed');
     const selection = { projectId: 'existing', requestId: 'select' };
     assert.equal((await request(`/api/tasks/${id}/workspace`, selection)).status, 200);
     assert.equal((await request(`/api/tasks/${id}/workspace`, selection)).status, 200);
@@ -164,8 +161,11 @@ test('Direct conversation can explicitly request a project, release the queue, a
     await assert.rejects(readFile(join(project, 'draft.md')), /ENOENT/);
     await engine.answer(id, state.tasks[0].approvals.find(a => a.state === 'pending')!.id, 'accept', {});
     state = await until(engine, s => s.tasks[0].status === 'completed');
+    const capture = await request('/api/session/message', { text: '下周整理笔记，先记下不要执行', requestId: 'capture' });
+    assert.equal((await capture.json()).id, id);
+    state = await until(engine, s => s.tasks[0].status === 'completed' && s.ideas.length === 2);
     assert.equal(state.tasks[0].conversationId, conversationId); assert.equal(state.tasks[0].workspaceRequest, null);
-    assert.equal(state.tasks[0].messages?.filter(m => m.role === 'user').length, 2);
+    assert.equal(state.tasks[0].messages?.filter(m => m.role === 'user').length, 3);
     assert.equal(state.ideas.length, 2); assert.equal(state.ideas.find(i => i.id !== 'delegated')?.taskId, null);
     assert.equal(await readFile(join(project, 'draft.md'), 'utf8'), 'Friday owns this conversation.');
     assert.equal(codexCalls, 0); assert.equal(faux.state.callCount, 6);
@@ -219,8 +219,11 @@ test('Interrupted delegated side effects are not replayed by the native loop', a
     await new Promise<void>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(new Error('interrupted')), { once: true }));
     return 'unreachable';
   } };
-  faux.setResponses([fauxAssistantMessage(fauxToolCall('delegate_pi', { task: 'Implement the requested change' }), { stopReason: 'toolUse' }),
-    ctx => { assert.match(JSON.stringify(ctx), /interrupted/i); return fauxAssistantMessage('外部调用已中断，需要先核对结果。'); }]);
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('delegate_pi', { task: 'Implement the requested change' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('已交给 Pi 在后台执行。'),
+    ctx => { assert.match(JSON.stringify(ctx), /interrupted/i); return fauxAssistantMessage('外部调用已中断，需要先核对结果。'); },
+  ]);
   let engine = await new Engine(directory, executor, options).open();
   try {
     await engine.mutate(s => { s.projects.push({ id: 'project', name: 'Project', path: directory, context: '' }); });
@@ -228,9 +231,9 @@ test('Interrupted delegated side effects are not replayed by the native loop', a
     const waiting = await until(engine, s => s.tasks[0]?.status === 'waiting');
     assert.equal(calls, 0);
     await engine.answer(id, waiting.tasks[0].approvals[0].id, 'accept', {});
-    await until(engine, s => s.tasks.some(t => t.parentId === id && t.threadId === 'persist-before-work'));
+    await until(engine, s => s.tasks[0]?.status === 'completed' && s.tasks.some(t => t.parentId === id && t.threadId === 'persist-before-work'));
     await engine.close(); engine = await new Engine(directory, executor, options).open();
-    await until(engine, s => s.tasks[0].status === 'completed');
+    await until(engine, s => s.tasks[0]?.status === 'completed' && s.tasks[0].result === '外部调用已中断，需要先核对结果。');
     const child = (await engine.snapshot()).tasks.find(t => t.parentId === id)!;
     assert.equal(child.agent, 'pi'); assert.equal(child.status, 'interrupted');
     assert.equal((await engine.snapshot()).tasks[0].threadId, null);
@@ -255,16 +258,19 @@ test('A project edit made while approval is pending is preserved', async () => {
   } finally { await engine.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test('Friday delegates to an independent task and reports its result through its own conversation', async () => {
+test('Friday delegates to Pi asynchronously without blocking chat and reports its result when finished', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'friday-child-result-')); const { faux, options } = model();
   let calls = 0;
+  let releasePi!: (value: string) => void;
   const executor: Executor = { ...noCodex, run: async request => {
     calls++; assert.equal(request.task.agent, 'pi'); assert.ok(request.task.parentId);
     await request.update({ kind: 'session', threadId: 'child-thread' });
-    return 'Pi child result';
+    return new Promise<string>(resolve => { releasePi = resolve; });
   } };
   faux.setResponses([
     fauxAssistantMessage(fauxToolCall('delegate_pi', { task: 'Implement this change' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('已交给 Pi 在后台执行，你可以继续聊别的。'),
+    fauxAssistantMessage('没问题，这边可以继续聊。'),
     ctx => { assert.match(JSON.stringify(ctx), /Pi child result/); return fauxAssistantMessage('Friday 已核对任务结果。'); },
   ]);
   const engine = await new Engine(directory, executor, options).open();
@@ -274,13 +280,80 @@ test('Friday delegates to an independent task and reports its result through its
     let state = await until(engine, s => s.tasks.find(t => t.id === id)?.status === 'waiting');
     assert.equal(calls, 0); assert.equal(state.tasks.length, 1);
     await engine.answer(id, state.tasks[0].approvals[0].id, 'accept', {});
-    state = await until(engine, s => s.tasks.find(t => t.id === id)?.status === 'completed');
+    state = await until(engine, s => s.tasks.find(t => t.id === id)?.status === 'completed' && s.tasks.some(t => t.parentId === id && t.status === 'running'));
+    assert.equal(state.tasks.find(t => t.id === id)?.result, '已交给 Pi 在后台执行，你可以继续聊别的。');
+
+    // Main session remains interactive while Pi runs in the background.
+    await engine.createTask({ prompt: '后台跑着的时候聊一句别的', projectId: null, mode: 'auto', requestId: 'chat-while-pi-runs' });
+    state = await until(engine, s => s.tasks.find(t => t.id === id)?.status === 'completed' && s.tasks.find(t => t.id === id)?.result === '没问题，这边可以继续聊。');
+
+    // Finish background Pi task and verify Friday automatically reports back.
+    releasePi('Pi child result');
+    state = await until(engine, s => s.tasks.find(t => t.id === id)?.status === 'completed' && s.tasks.find(t => t.id === id)?.result === 'Friday 已核对任务结果。');
     const main = state.tasks.find(t => t.id === id)!; const child = state.tasks.find(t => t.parentId === id)!;
     assert.equal(main.agent, 'friday'); assert.ok(main.conversationId); assert.equal(main.threadId, null);
     assert.equal(main.result, 'Friday 已核对任务结果。');
     assert.equal(child.agent, 'pi'); assert.equal(child.threadId, 'child-thread'); assert.equal(child.status, 'completed');
     assert.equal(child.result, 'Pi child result'); assert.equal(child.conversationId, undefined); assert.equal(calls, 1);
   } finally { await engine.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('Single session supports new topic context reset, flexible workspace switching, and migrates legacy conversations keeping latest', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'friday-single-session-'));
+  const projectA = await mkdtemp(join(tmpdir(), 'friday-proj-a-'));
+  const { faux, options } = model();
+  faux.setResponses([
+    fauxAssistantMessage('记下了第一轮秘密暗号：ALPHA-99。'),
+    ctx => {
+      assert.doesNotMatch(JSON.stringify(ctx), /ALPHA-99/);
+      return fauxAssistantMessage('这是全新的话题，不带之前上下文。');
+    },
+  ]);
+  let engine = await new Engine(directory, noCodex, options).open();
+  const auth = new Auth(directory);
+  try {
+    await engine.mutate(s => {
+      s.projects.push({ id: 'proj-a', name: 'Project A', path: projectA, context: '' });
+      s.tasks.push(
+        { id: 'old-1', title: 'Old 1', prompt: 'old', projectId: null, cwd: directory, agent: 'friday', mode: 'auto', status: 'completed', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', durableId: null, threadId: null, turnId: null, result: 'r1', error: null, events: [], approvals: [], artifact: null, lastRequestId: 'o1', messages: [{ id: 'm1', role: 'user', text: 'old-1' }] },
+        { id: 'old-latest', title: 'Latest', prompt: 'latest', projectId: null, cwd: directory, agent: 'friday', mode: 'auto', status: 'completed', createdAt: '2026-01-02T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z', durableId: null, threadId: null, turnId: null, result: 'r2', error: null, events: [], approvals: [], artifact: null, lastRequestId: 'o2', messages: [{ id: 'm2', role: 'user', text: 'latest-msg' }] },
+      );
+    });
+    await engine.close();
+    engine = await new Engine(directory, noCodex, options).open();
+    const migrated = await engine.snapshot();
+    const mainMigrated = migrated.tasks.find(t => t.id === 'friday-main')!;
+    assert.ok(mainMigrated);
+    assert.equal(mainMigrated.messages?.[0]?.text, 'latest-msg');
+    assert.ok(migrated.tasks.find(t => t.id === 'old-1')?.archivedAt);
+
+    // Recreate a clean session with real conversationId for new-topic test.
+    await engine.mutate(s => { s.tasks = []; });
+    const app = createAPI(engine, auth, () => []);
+    const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
+    const first = await app.request('/api/session/message', { method: 'POST', headers, body: JSON.stringify({ text: '暗号是 ALPHA-99', requestId: 'topic-1' }) });
+    assert.equal(first.status, 200);
+    assert.equal((await first.json()).id, 'friday-main');
+    const afterFirst = await until(engine, s => s.tasks[0]?.status === 'completed');
+    const firstConvId = afterFirst.tasks[0].conversationId;
+
+    assert.equal((await app.request('/api/session/workspace', { method: 'PUT', headers, body: JSON.stringify({ projectId: 'proj-a' }) })).status, 200);
+    assert.equal((await engine.snapshot()).tasks[0].projectId, 'proj-a');
+    assert.equal((await app.request('/api/session/workspace', { method: 'PUT', headers, body: JSON.stringify({ projectId: null }) })).status, 200);
+    assert.equal((await engine.snapshot()).tasks[0].projectId, null);
+
+    assert.equal((await app.request('/api/session/new-topic', { method: 'POST', headers, body: JSON.stringify({}) })).status, 200);
+    const afterTopic = await engine.snapshot();
+    assert.notEqual(afterTopic.tasks[0].conversationId, firstConvId);
+    assert.equal(afterTopic.tasks[0].messages?.at(-1)?.role, 'divider');
+    assert.equal(afterTopic.tasks[0].messages?.at(-1)?.text, '新话题');
+
+    await app.request('/api/session/message', { method: 'POST', headers, body: JSON.stringify({ text: '你记得刚才的暗号吗？', requestId: 'topic-2' }) });
+    const afterSecond = await until(engine, s => s.tasks[0]?.status === 'completed' && s.tasks[0].result === '这是全新的话题，不带之前上下文。');
+    assert.ok(afterSecond.tasks[0].messages?.some(m => m.text === '暗号是 ALPHA-99'), 'Visible timeline retains prior messages across divider');
+    assert.ok(afterSecond.tasks[0].messages?.some(m => m.role === 'divider'));
+    assert.equal(afterSecond.tasks[0].messages?.at(-1)?.text, '这是全新的话题，不带之前上下文。');
+  } finally { await engine.close(); auth.close(); await Promise.all([directory, projectA].map(p => rm(p, { recursive: true, force: true }))); }
 });
 
 

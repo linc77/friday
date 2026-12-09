@@ -2681,3 +2681,12 @@
 "同步状态" = "Sync status";
 "已同步" = "Synced";
 "尚未保存" = "Not saved yet";
+"新话题" = "New topic";
+"个人 Workspace" = "Personal Workspace";
+"切换当前 Workspace" = "Switch current Workspace";
+"开启新话题（保留上方聊天记录，重置模型上下文）" = "Start a new topic (keeps chat history above, resets model context)";
+"Pi 后台执行中（%lld）" = "Pi running in background (%lld)";
+"告诉 Friday 你想做什么…（Enter 发送，Shift+Enter 换行）" = "Tell Friday what you want to do… (Enter to send, Shift+Enter for newline)";
+"继续告诉 Friday…（Enter 发送，Shift+Enter 换行）" = "Keep talking to Friday… (Enter to send, Shift+Enter for newline)";
+"已关闭健康分析，后续对话不再包含历史健康数据" = "Health analysis turned off; new messages will not include past health data";
+"锁屏通知只提示分享已准备好，不展示健康数字。点开后进入 Friday 主对话。" = "Lock screen notifications only indicate a new update is ready and never show health numbers. Open it to jump to your Friday conversation.";
