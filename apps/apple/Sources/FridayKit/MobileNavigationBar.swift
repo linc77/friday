@@ -11,7 +11,7 @@ struct FridayMobileNavigationRow: View {
     @State private var owner = UUID()
     @State private var pressed = false
     @GestureState private var tracking = false
-    private let sections: [FridaySection] = [.chat, .inbox, .tasks, .settings]
+    private let sections: [FridaySection] = [.chat, .inbox, .settings]
     private static let height: CGFloat = 44
 
     /// Switch pages immediately; the capsule slide already runs in Core Animation.
