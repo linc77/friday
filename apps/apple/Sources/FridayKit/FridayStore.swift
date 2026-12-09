@@ -30,6 +30,8 @@ final class FridayStore {
 
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var streamIdentity: String?
+    @ObservationIgnored private var cachedETag: String?
+    @ObservationIgnored private var cacheSaveTask: Task<Void, Never>?
     @ObservationIgnored private var noteSyncTask: Task<Void, Never>?
     @ObservationIgnored private var noteRetryTask: Task<Void, Never>?
     @ObservationIgnored private var noteFlushTask: Task<Void, Never>?
@@ -162,13 +164,85 @@ final class FridayStore {
         else if state.deviceId != nil { notesSupported = false }
     }
 
+    func applyPatch(_ patch: WorkspacePatch) {
+        if let sid = patch.serviceId { serviceId = sid }
+        if let removed = patch.removedTaskIds, !removed.isEmpty {
+            let removeSet = Set(removed)
+            tasks.removeAll { removeSet.contains($0.id) }
+        }
+        if let upserts = patch.upsertTasks, !upserts.isEmpty {
+            for item in upserts {
+                if let index = tasks.firstIndex(where: { $0.id == item.id }) {
+                    tasks[index] = item
+                } else {
+                    tasks.append(item)
+                }
+            }
+        }
+        if let ideas = patch.ideas { self.ideas = ideas }
+        if let projects = patch.projects { self.projects = projects }
+        if let memories = patch.memories { self.memories = memories }
+        revision = patch.revision
+        cachedETag = nil
+        scheduleSnapshotCacheSave()
+    }
+
+    private func scheduleSnapshotCacheSave() {
+        let server = connection.server
+        let token = connection.token
+        cacheSaveTask?.cancel()
+        cacheSaveTask = Task {
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            guard !Task.isCancelled, self.connection.server == server, self.connection.token == token else { return }
+            let snapshot = Snapshot(
+                revision: self.revision,
+                ideas: self.ideas,
+                projects: self.projects,
+                memories: self.memories,
+                tasks: self.tasks,
+                agents: self.agents.isEmpty ? nil : self.agents,
+                devices: self.devices.isEmpty ? nil : self.devices,
+                deviceId: self.deviceId.isEmpty ? nil : self.deviceId,
+                serviceId: self.serviceId,
+                notesVersion: self.notesSupported ? 1 : nil
+            )
+            if let data = try? JSONEncoder().encode(snapshot) {
+                ClientSnapshotCache.shared.save(data, etag: self.cachedETag, server: server, token: token)
+            }
+        }
+    }
+
+    private func fetchState(identity: String) async throws {
+        var req = try connection.request("/api/state")
+        if snapshotIdentity == identity, let etag = cachedETag {
+            req.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw ConnectionError.message("服务暂时无法响应") }
+        guard connectionIdentity == identity, !Task.isCancelled else { return }
+        if http.statusCode == 304 {
+            if let etag = http.value(forHTTPHeaderField: "ETag") { cachedETag = etag }
+            return
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let failure = try? JSONDecoder().decode(APIError.self, from: data)
+            throw ConnectionError.http(failure?.error ?? "服务暂时无法响应", statusCode: http.statusCode)
+        }
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        apply(snapshot)
+        let etag = http.value(forHTTPHeaderField: "ETag")
+        cachedETag = etag
+        ClientSnapshotCache.shared.save(data, etag: etag, server: connection.server, token: connection.token)
+    }
+
     func connect(force: Bool = false) async {
         guard force || streamTask == nil || streamTask?.isCancelled == true || streamIdentity != connectionIdentity else { return }
         streamTask?.cancel()
         connected = false
-        notesSupported = false
         noteRetryTask?.cancel(); noteRetryTask = nil; noteRetryAttempt = 0
         if streamIdentity != connectionIdentity {
+            notesSupported = false
+            cachedETag = nil
             noteSyncTask?.cancel(); noteSyncTask = nil
             noteSyncSchedule.reset()
         }
@@ -182,8 +256,9 @@ final class FridayStore {
         streamIdentity = connectionIdentity
         if snapshotIdentity != connectionIdentity,
            let cached = ClientSnapshotCache.shared.load(server: connection.server, token: connection.token),
-           let state = try? JSONDecoder().decode(Snapshot.self, from: cached) {
+           let state = try? JSONDecoder().decode(Snapshot.self, from: cached.data) {
             apply(state)
+            cachedETag = cached.etag
         }
         streamTask = Task {
             while !Task.isCancelled {
@@ -195,11 +270,8 @@ final class FridayStore {
                 #endif
                 do {
                     let identity = connectionIdentity
-                    let raw = try await connection.data("/api/state")
-                    let snapshot = try JSONDecoder().decode(Snapshot.self, from: raw)
+                    try await fetchState(identity: identity)
                     if Task.isCancelled || connectionIdentity != identity { return }
-                    apply(snapshot)
-                    ClientSnapshotCache.shared.save(raw, server: connection.server, token: connection.token)
                     connected = true
                     error = nil
                     #if os(iOS)
@@ -208,8 +280,8 @@ final class FridayStore {
                     noteRetryAttempt = 0
                     await flushOutbox()
                     guard connectionIdentity == identity else { return }
-                    var request = try connection.request("/api/events")
-                    request.timeoutInterval = 45
+                    var request = try connection.request("/api/events?incremental=1&since=\(revision)")
+                    request.timeoutInterval = 60
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else {
@@ -223,10 +295,13 @@ final class FridayStore {
                             eventName = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
                         } else if line.hasPrefix("data:") {
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                            if eventName == "snapshot", let data = payload.data(using: .utf8),
-                               let state = try? decoder.decode(Snapshot.self, from: data) {
+                            guard let data = payload.data(using: .utf8) else { continue }
+                            if eventName == "patch", let patch = try? decoder.decode(WorkspacePatch.self, from: data) {
+                                applyPatch(patch)
+                            } else if eventName == "snapshot", let state = try? decoder.decode(Snapshot.self, from: data) {
                                 apply(state)
-                                ClientSnapshotCache.shared.save(data, server: connection.server, token: connection.token)
+                                cachedETag = nil
+                                ClientSnapshotCache.shared.save(data, etag: nil, server: connection.server, token: connection.token)
                             }
                         }
                     }
@@ -244,10 +319,8 @@ final class FridayStore {
     func refresh() async {
         let identity = connectionIdentity
         do {
-            let state = try await connection.decode(Snapshot.self, "/api/state")
-            guard connectionIdentity == identity else { return }
-            apply(state)
-            error = nil
+            try await fetchState(identity: identity)
+            if connectionIdentity == identity { error = nil }
         } catch {
             if connectionIdentity == identity { self.error = error.localizedDescription }
         }

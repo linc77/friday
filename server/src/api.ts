@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { streamSSE } from 'hono/streaming';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
 import type { Engine, TaskMetadataPatch } from './engine.js';
 import { Auth } from './auth.js';
 import { discoverAgents } from './agents.js';
-import { activeStatuses, isApprovalDecision, type Idea } from './types.js';
+import { activeStatuses, isApprovalDecision, type Idea, type Workspace } from './types.js';
 import { ideaContent, maxImageBytes } from './ideas.js';
 import { projectChanges } from './projects.js';
 import { ServiceMaintenance } from './maintenance.js';
@@ -76,33 +77,112 @@ export function createAPI(engine: Engine, auth: Auth, agents = discoverAgents) {
     await next();
   });
 
-  app.get('/api/state', async c => {
-    const state = await engine.snapshot();
-    return c.json({ ...state, agents: agents(), devices: auth.devices(), deviceId: c.get('device'), serviceId: auth.serviceId, notesVersion: 1 });
+  const cleanWorkspace = (state: Workspace) => ({
+    revision: state.revision,
+    ...(state.personalWorkspace ? { personalWorkspace: state.personalWorkspace } : {}),
+    ideas: state.ideas,
+    projects: state.projects,
+    memories: state.memories,
+    tasks: state.tasks,
   });
 
-  app.get('/api/events', c => streamSSE(c, async stream => {
-    let dirty = true;
-    let ended = false;
-    const changed = () => { dirty = true; };
-    engine.on('change', changed);
-    stream.onAbort(() => { ended = true; engine.off('change', changed); });
-    try {
-      while (!ended) {
-        if (!auth.identify(c.req.header('Authorization')?.replace(/^Bearer /, ''))) break;
-        if (dirty) {
-          dirty = false;
-          const state = await engine.snapshot();
-          await stream.writeSSE({ event: 'snapshot', id: String(state.revision), data: stringifySSEJson({ ...state, serviceId: auth.serviceId }) });
-        } else {
-          await stream.writeSSE({ event: 'heartbeat', data: '{}' });
-        }
-        await stream.sleep(400);
-      }
-    } finally {
-      engine.off('change', changed);
+  app.get('/api/state', async c => {
+    const state = cleanWorkspace(await engine.snapshot());
+    const device = c.get('device');
+    const agentList = agents();
+    const deviceList = auth.devices();
+    const tagHash = createHash('sha1')
+      .update(JSON.stringify([auth.serviceId, state.revision, device, deviceList, agentList]))
+      .digest('hex')
+      .slice(0, 16);
+    const etag = `"friday-${tagHash}"`;
+    c.header('ETag', etag);
+    c.header('Vary', 'Accept-Encoding');
+    if (c.req.header('If-None-Match') === etag) {
+      return c.body(null, 304);
     }
-  }));
+    const payload = JSON.stringify({ ...state, agents: agentList, devices: deviceList, deviceId: device, serviceId: auth.serviceId, notesVersion: 1 });
+    const acceptsGzip = (c.req.header('Accept-Encoding') ?? '').includes('gzip');
+    if (acceptsGzip && payload.length >= 1024) {
+      c.header('Content-Encoding', 'gzip');
+      c.header('Content-Type', 'application/json; charset=utf-8');
+      return c.body(new Uint8Array(gzipSync(Buffer.from(payload))), 200);
+    }
+    c.header('Content-Type', 'application/json; charset=utf-8');
+    return c.body(payload, 200);
+  });
+
+  app.get('/api/events', c => {
+    const incremental = c.req.query('incremental') === '1';
+    const sinceParam = c.req.query('since');
+    const sinceRevision = sinceParam !== undefined && /^\d+$/.test(sinceParam) ? Number(sinceParam) : null;
+
+    return streamSSE(c, async stream => {
+      let dirty = true;
+      let ended = false;
+      let lastHeartbeat = Date.now();
+      let initialized = false;
+      let lastRevision = -1;
+      let lastTasks = new Map<string, string>();
+      let lastIdeas = '';
+      let lastProjects = '';
+      let lastMemories = '';
+
+      const recordBaseline = (state: ReturnType<typeof cleanWorkspace>) => {
+        lastRevision = state.revision;
+        lastTasks = new Map(state.tasks.map(t => [t.id, JSON.stringify(t)]));
+        lastIdeas = JSON.stringify(state.ideas);
+        lastProjects = JSON.stringify(state.projects);
+        lastMemories = JSON.stringify(state.memories);
+        initialized = true;
+      };
+
+      const changed = () => { dirty = true; };
+      engine.on('change', changed);
+      stream.onAbort(() => { ended = true; engine.off('change', changed); });
+      try {
+        while (!ended) {
+          if (!auth.identify(c.req.header('Authorization')?.replace(/^Bearer /, ''))) break;
+          if (dirty) {
+            dirty = false;
+            const state = cleanWorkspace(await engine.snapshot());
+            if (!incremental) {
+              await stream.writeSSE({ event: 'snapshot', id: String(state.revision), data: stringifySSEJson({ ...state, serviceId: auth.serviceId }) });
+              lastHeartbeat = Date.now();
+            } else if (!initialized) {
+              recordBaseline(state);
+              if (sinceRevision === null || sinceRevision !== state.revision) {
+                await stream.writeSSE({ event: 'snapshot', id: String(state.revision), data: stringifySSEJson({ ...state, serviceId: auth.serviceId }) });
+                lastHeartbeat = Date.now();
+              }
+            } else if (state.revision !== lastRevision) {
+              const currentIds = new Set(state.tasks.map(t => t.id));
+              const upsertTasks = state.tasks.filter(t => lastTasks.get(t.id) !== JSON.stringify(t));
+              const removedTaskIds = [...lastTasks.keys()].filter(id => !currentIds.has(id));
+              const ideasJson = JSON.stringify(state.ideas);
+              const projectsJson = JSON.stringify(state.projects);
+              const memoriesJson = JSON.stringify(state.memories);
+              const patch: Record<string, unknown> = { revision: state.revision, serviceId: auth.serviceId };
+              if (upsertTasks.length) patch.upsertTasks = upsertTasks;
+              if (removedTaskIds.length) patch.removedTaskIds = removedTaskIds;
+              if (ideasJson !== lastIdeas) patch.ideas = state.ideas;
+              if (projectsJson !== lastProjects) patch.projects = state.projects;
+              if (memoriesJson !== lastMemories) patch.memories = state.memories;
+              recordBaseline(state);
+              await stream.writeSSE({ event: 'patch', id: String(state.revision), data: stringifySSEJson(patch) });
+              lastHeartbeat = Date.now();
+            }
+          } else if (Date.now() - lastHeartbeat >= 15_000) {
+            await stream.writeSSE({ event: 'heartbeat', data: '{}' });
+            lastHeartbeat = Date.now();
+          }
+          await stream.sleep(200);
+        }
+      } finally {
+        engine.off('change', changed);
+      }
+    });
+  });
 
   app.post('/api/service/update', async c => {
     if (c.get('device') !== 'owner') return c.json({ error: '只有主机可以安装更新' }, 403);

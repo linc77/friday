@@ -183,7 +183,7 @@ struct WorkItem: Codable, Identifiable, Equatable {
     }
 }
 
-struct Snapshot: Decodable {
+struct Snapshot: Codable {
     let revision: Int
     let ideas: [Idea]
     let projects: [Project]
@@ -194,6 +194,16 @@ struct Snapshot: Decodable {
     var deviceId: String? = nil
     var serviceId: String? = nil
     var notesVersion: Int? = nil
+}
+
+struct WorkspacePatch: Decodable {
+    let revision: Int
+    var serviceId: String? = nil
+    var upsertTasks: [WorkItem]? = nil
+    var removedTaskIds: [String]? = nil
+    var ideas: [Idea]? = nil
+    var projects: [Project]? = nil
+    var memories: [MemoryItem]? = nil
 }
 
 struct APIModel: Decodable, Identifiable, Equatable {

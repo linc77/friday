@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { Engine } from '../src/engine.js';
 import { Auth } from '../src/auth.js';
 import { createAPI } from '../src/api.js';
@@ -108,6 +109,107 @@ test('Core HTTP API serves state, memories, workspaces, metadata updates, and re
 
     assert.equal((await app.request(`/api/tasks/${id}`, { method: 'DELETE', headers })).status, 200);
     assert.equal((await engine.snapshot()).tasks.length, 0);
+  } finally {
+    auth.close();
+    await engine.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('/api/state supports gzip compression, ETag 304 short-circuit, and strips legacy fields', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'friday-state-opt-'));
+  const executor = new ControlledExecutor();
+  const engine = await new Engine(directory, executor).open();
+  const auth = new Auth(directory);
+  try {
+    const app = createAPI(engine, auth);
+    const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
+    await engine.mutate(s => {
+      s.ideas.push({ id: 'large-note', text: '测试笔记内容 '.repeat(200), createdAt: new Date().toISOString(), taskId: null });
+      (s as any).titleRequests = { old: true };
+    });
+
+    const gzRes = await app.request('/api/state', { headers: { ...headers, 'Accept-Encoding': 'gzip' } });
+    assert.equal(gzRes.status, 200);
+    assert.equal(gzRes.headers.get('Content-Encoding'), 'gzip');
+    const etag = gzRes.headers.get('ETag');
+    assert.ok(etag && etag.startsWith('"friday-'));
+    const decoded = JSON.parse(gunzipSync(Buffer.from(await gzRes.arrayBuffer())).toString('utf8'));
+    assert.equal(decoded.ideas.length, 1);
+    assert.equal(decoded.titleRequests, undefined);
+
+    const notModified = await app.request('/api/state', { headers: { ...headers, 'If-None-Match': etag! } });
+    assert.equal(notModified.status, 304);
+
+    await engine.mutate(s => { s.memories.push({ id: 'm1', text: '记住这条', updatedAt: new Date().toISOString() }); });
+    const changed = await app.request('/api/state', { headers: { ...headers, 'If-None-Match': etag! } });
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.headers.get('ETag'), etag);
+  } finally {
+    auth.close();
+    await engine.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('/api/events?incremental=1 sends only changed tasks and skips unchanged notes/history', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'friday-sse-patch-'));
+  const executor = new ControlledExecutor();
+  const engine = await new Engine(directory, executor).open();
+  const auth = new Auth(directory);
+  try {
+    const app = createAPI(engine, auth);
+    const headers = { Authorization: `Bearer ${auth.token}` };
+    await engine.mutate(s => {
+      s.ideas.push({ id: 'note-1', text: '不应该被重复发送的笔记正文', createdAt: new Date().toISOString(), taskId: null });
+    });
+    const initialRev = (await engine.snapshot()).revision;
+
+    const controller = new AbortController();
+    const res = await app.request(`/api/events?incremental=1&since=${initialRev}`, { headers, signal: controller.signal });
+    assert.equal(res.status, 200);
+    const reader = res.body!.getReader();
+    let buffer = '';
+    const nextFrame = async () => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const sep = buffer.indexOf('\n\n');
+        if (sep >= 0) {
+          const frame = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          return frame;
+        }
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += new TextDecoder().decode(value);
+      }
+      throw new Error('Timed out waiting for SSE frame');
+    };
+
+    const id = await engine.createTask({ prompt: 'Run incremental check', projectId: null, mode: 'code', agent: 'pi', requestId: 'inc-1' });
+    const frame = await nextFrame();
+    assert.match(frame, /^event: patch/m);
+    const dataLine = frame.split('\n').find(line => line.startsWith('data:'))!;
+    const patch = JSON.parse(dataLine.slice(5).trim());
+    assert.equal(patch.ideas, undefined, 'Unchanged notes must not be resent in patch');
+    assert.equal(patch.projects, undefined);
+    assert.equal(patch.memories, undefined);
+    assert.ok(Array.isArray(patch.upsertTasks) && patch.upsertTasks.some((t: any) => t.id === id));
+
+    executor.finish(id, 'done');
+    await until(engine, s => s.tasks.find(t => t.id === id)?.status === 'completed');
+    await engine.deleteTask(id);
+    let sawRemoval = false;
+    for (let i = 0; i < 6 && !sawRemoval; i++) {
+      const f = await nextFrame();
+      const line = f.split('\n').find(l => l.startsWith('data:'))!;
+      const p = JSON.parse(line.slice(5).trim());
+      if (Array.isArray(p.removedTaskIds) && p.removedTaskIds.includes(id)) sawRemoval = true;
+    }
+    assert.equal(sawRemoval, true);
+
+    controller.abort();
+    await reader.cancel().catch(() => {});
   } finally {
     auth.close();
     await engine.close();
