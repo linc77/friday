@@ -17,21 +17,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await ServiceController.shared.start() }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !preparingTermination else {return .terminateLater}
-        guard AppUpdater.shared.installing || FridayClientLifecycle.hasPendingCaptures else { return .terminateNow }
+        guard !preparingTermination else { return .terminateLater }
+        guard AppUpdater.shared.installing else { return .terminateNow }
         preparingTermination = true
         Task {
-            var preparingUpdate=false
             do {
-                try await FridayClientLifecycle.prepareToQuit()
-                if AppUpdater.shared.installing {preparingUpdate=true;try await ServiceController.shared.prepareForUpdate()}
+                try await ServiceController.shared.prepareForUpdate()
                 sender.reply(toApplicationShouldTerminate: true)
             } catch {
-                if preparingUpdate {await ServiceController.shared.recoverAfterCancelledUpdate()}
-                FridayClientLifecycle.cancelQuit();preparingTermination = false
+                await ServiceController.shared.recoverAfterCancelledUpdate()
+                preparingTermination = false
                 sender.reply(toApplicationShouldTerminate: false)
-                let alert = NSAlert(); alert.messageText = preparingUpdate ? "暂时无法安装更新":"录屏尚未保存完成"; alert.informativeText = error.localizedDescription
-                alert.addButton(withTitle: "好"); alert.runModal()
+                let alert = NSAlert()
+                alert.messageText = "暂时无法安装更新"
+                alert.informativeText = error.localizedDescription
+                alert.addButton(withTitle: "好")
+                alert.runModal()
             }
         }
         return .terminateLater

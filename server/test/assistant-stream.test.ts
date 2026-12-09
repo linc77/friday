@@ -9,7 +9,7 @@ import { Auth } from '../src/auth.js';
 import { createAPI } from '../src/api.js';
 import type { WorkItem } from '../src/types.js';
 
-const noExecutor = { run: async () => { throw new Error('No external agent'); }, answer: async () => {}, steer: async () => {} };
+const noExecutor = { run: async () => { throw new Error('No external agent'); }, answer: async () => {}, cancel: async () => {} };
 async function until(engine: Engine, predicate: (task: WorkItem) => boolean) {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
@@ -34,7 +34,7 @@ test('Friday streams thinking and text over SSE, retains tools, and keeps messag
   let engine = await new Engine(directory, noExecutor, options).open();
   const auth = new Auth(directory);
   const app = createAPI(engine, auth, () => []);
-  const response = await app.request('/api/overview/events', { headers: { Authorization: `Bearer ${auth.token}` } });
+  const response = await app.request('/api/events', { headers: { Authorization: `Bearer ${auth.token}` } });
   const reader = response.body!.getReader();
   let wire = '';
   const reading = (async () => { while (true) { const chunk = await reader.read(); if (chunk.done) return; wire += new TextDecoder().decode(chunk.value); } })();

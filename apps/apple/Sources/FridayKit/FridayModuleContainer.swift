@@ -122,9 +122,5 @@ final class FridayRetainedViewport<Key: Hashable>: NSView {
 
 private final class FridayPageHostingView: FridayPaneHostingView {
     var presentationID: String?
-    override func layout() {
-        super.layout()
-        TaskPresentationTiming.didLayout(presentationID)
-    }
 }
 #endif

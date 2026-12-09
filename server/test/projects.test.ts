@@ -80,7 +80,7 @@ test('Workspace deletion preserves files, active and completed tasks, persists a
       if (hold) await new Promise<void>(resolve => { release = resolve; });
       return `Result ${calls.length}`;
     },
-    async answer() {}, async steer() {},
+    async answer() {}, async cancel() {},
   };
   const data = join(directory, 'service');
   let engine = await new Engine(data, executor).open(); const auth = new Auth(data);
@@ -102,7 +102,7 @@ test('Workspace deletion preserves files, active and completed tasks, persists a
     const project = await (await request('/api/projects', 'POST', { name: 'Delete registration', path: projectPath })).json();
     const other = await (await request('/api/projects', 'POST', { name: 'Keep registration', path: otherPath })).json();
     const path = `/api/projects/${project.id}`;
-    const create = (requestId: string) => engine.createTask({ agent: 'codex', mode: 'code', prompt: 'Inspect', projectId: project.id, requestId });
+    const create = (requestId: string) => engine.createTask({ agent: 'pi', mode: 'code', prompt: 'Inspect', projectId: project.id, requestId });
     const first = await create('completed');
     await until(state => state.tasks.find(t => t.id === first)?.status === 'completed');
     const artifact = await engine.artifact(first);

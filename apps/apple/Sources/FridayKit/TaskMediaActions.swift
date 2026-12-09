@@ -37,7 +37,7 @@ struct TaskMediaActionSource {
         return workspace(request: template, taskID: task.id, cwd: task.cwd, path: path, kind: kind)
     }
     @MainActor static func workspace(request: URLRequest?, taskID: String, cwd: String, path: String, kind: TaskMediaActionKind) -> Self {
-        let full = TaskHostPath.absolute(path, root: cwd)
+        let full = path.hasPrefix("/") ? URL(fileURLWithPath: path).standardizedFileURL.path : URL(fileURLWithPath: cwd).appendingPathComponent(path).standardizedFileURL.path
         return Self(kind: kind, reference: .file(full, root: cwd), name: URL(fileURLWithPath: path).lastPathComponent, prepare: request.map { request in
             return {
                 var input = request; input.httpShouldHandleCookies = false; input.setValue("application/json", forHTTPHeaderField: "Content-Type")

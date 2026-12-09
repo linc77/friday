@@ -24,7 +24,7 @@ test('update drains existing writes, prevents new writes and can be cancelled', 
 test('active or waiting work prevents updates and releases the write barrier', async () => {
   for (const status of ['queued', 'running', 'waiting']) {
     const gate = new ServiceMaintenance(async () => state(status));
-    await assert.rejects(gate.prepare(), /仍有任务/);
+    await assert.rejects(gate.prepare(), /仍有对话或任务/);
     assert.equal(gate.preparing, false); gate.enterWrite()();
   }
   const gate = new ServiceMaintenance(async () => state('completed'));
@@ -35,39 +35,6 @@ test('abandoned update leases expire without requiring a service restart', async
   await gate.prepare(); await delay(50);
   assert.equal(gate.preparing, false); gate.enterWrite()();
 });
-test('native session handoff prevents an update until its owned transport action finishes', async () => {
-  const workspace = state('completed'); workspace.tasks[0].sessionOperation = { status: 'pending' } as NonNullable<Workspace['tasks'][number]['sessionOperation']>;
-  const gate = new ServiceMaintenance(async () => workspace);
-  await assert.rejects(gate.prepare(), /交接/); assert.equal(gate.preparing, false);
-  workspace.tasks[0].sessionOperation.status = 'uncertain'; await gate.prepare(); gate.cancel();
-});
-test('project cloning and publication prevent updates even when there are no agent tasks',async()=>{
-  for(const kind of ['clone','publish'])for(const status of ['queued','running','completed','failed','cancelled','interrupted']){
-    const workspace={tasks:[],projectRepositoryOperations:[{kind,status}]} as unknown as Workspace;
-    const gate=new ServiceMaintenance(async()=>workspace);
-    if(status==='queued'||status==='running'){await assert.rejects(gate.prepare(),/克隆或发布项目/);assert.equal(gate.preparing,false);gate.enterWrite()();}
-    else await gate.prepare();
-    gate.cancel();
-  }
-});
-
-test('branch switches prevent updates until the checkout operation finishes', async () => {
-  for (const status of ['queued', 'running', 'completed', 'failed', 'interrupted'] as const) {
-    const workspace = state('completed');
-    workspace.tasks[0].branchChange = { requestId: 'switch', branch: 'main', root: '/tmp/workspace', status };
-    const gate = new ServiceMaintenance(async () => workspace);
-    if (status === 'queued' || status === 'running') {
-      await assert.rejects(gate.prepare(), /仍有任务/);
-      assert.equal(gate.preparing, false);
-      gate.enterWrite()();
-    } else {
-      await gate.prepare();
-      assert.equal(gate.preparing, true);
-    }
-    gate.cancel();
-  }
-});
-
 test('only the owner can prepare or cancel an update; paired clients cannot release the barrier', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'friday-update-api-'));
   const engine = await new Engine(directory).open(); const auth = new Auth(directory);

@@ -67,7 +67,6 @@ struct MarkdownVideoView: View {
     let workspacePath: String?
     var expanded = false
     @Environment(\.markdownMediaContext) private var context
-    @Environment(\.taskFileOpen) private var fileOpen
     @State private var url: URL?
     @State private var loadedKey = ""
     @State private var failure: String?
@@ -94,10 +93,8 @@ struct MarkdownVideoView: View {
             prepare: { TaskMediaExportRequest(request: URLRequest(url: url), publicRedirects: true) })
         case .hostFile(let path):
             let request = try? context?.assetRequest?(path)
-            var result = TaskMediaActionSource(kind: .video, reference: .file(path, root: context?.workspaceRoot), name: URL(fileURLWithPath: path).lastPathComponent,
+            return TaskMediaActionSource(kind: .video, reference: .file(path, root: context?.workspaceRoot), name: URL(fileURLWithPath: path).lastPathComponent,
                 prepare: request.map { request in { TaskMediaExportRequest(request: URLRequest(url: try await MarkdownMediaContext.assetURL(request, root: context?.workspaceRoot)), publicRedirects: false) } })
-            if let root = context?.workspaceRoot, let fileOpen, root == fileOpen.root, let path = result.reference.text(for: .copyRelativePath) { result.openFile = { fileOpen.open(TaskFileLocation(path: path)) } }
-            return result
         case .blocked: return nil
         }
     }

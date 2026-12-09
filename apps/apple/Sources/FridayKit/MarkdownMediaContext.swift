@@ -1,5 +1,7 @@
 import SwiftUI
 
+struct TaskFileAssetURL: Decodable { let url: String; let workspaceRoot: String }
+
 struct MarkdownMediaContext {
     let id: String
     var revision: String = ""
@@ -34,7 +36,7 @@ struct MarkdownMediaContext {
         let image = try? store.connection.request(MarkdownMediaSource.route(taskID: task.id, path: "") ?? "/invalid-media")
         let asset = try? store.connection.request("/api/task-files/asset-url", method: "POST")
         let id = store.connectionIdentity + ":" + task.id + ":" + task.cwd
-        return Self(id: id, revision: (task.runs?.last?.id ?? "") + ":" + (task.runs?.last?.status ?? task.status), workspaceRoot: task.cwd, request: { path in
+        return Self(id: id, revision: task.status, workspaceRoot: task.cwd, request: { path in
             guard var request = image, let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
             parts.queryItems = [URLQueryItem(name: "path", value: path)]; request.url = parts.url; return request
         }, assetRequest: { path in

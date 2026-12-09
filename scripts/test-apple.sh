@@ -11,7 +11,6 @@ swiftc -parse-as-library \
 "$FRIDAY_CHECK_DIR/home-check"
 swiftc -parse-as-library \
   apps/apple/Sources/FridayKit/Models.swift \
-  apps/apple/Sources/FridayKit/CodexTranscript.swift \
   apps/apple/Sources/FridayKit/SnapshotStream.swift \
   apps/apple/Tests/FridayKitTests/SnapshotStreamTests.swift \
   -o "$FRIDAY_CHECK_DIR/check"

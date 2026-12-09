@@ -29,7 +29,6 @@ struct ProjectsView: View {
                                     FridaySymbolImage(systemName: "arrow.up.right").font(.caption).foregroundStyle(.tertiary)
                                 }
                                 Text(project.name).font(.headline).lineLimit(2)
-                                if let clone = project.clone, clone.blocksTasks { Text(friday: clone.phase == "running" ? "正在克隆仓库" : "仓库克隆未完成").font(.caption).foregroundStyle(.orange) }
                                 Group {
                                     if project.context.isEmpty { Text(friday: "添加 Workspace 背景，让 Friday 更了解这件事。") }
                                     else { Text(project.context) }
@@ -45,7 +44,7 @@ struct ProjectsView: View {
                 }
             }.padding(28).frame(maxWidth: 960).frame(maxWidth: .infinity)
         }.background(FridayTheme.canvas)
-        .sheet(isPresented: $adding) { WorkspaceAddView(store: store).environment(\.locale, locale) }
+        .sheet(isPresented: $adding) { ProjectEditor(store: store, project: nil).environment(\.locale, locale) }
         .sheet(item: $editing) { ProjectEditor(store: store, project: $0).environment(\.locale, locale) }
     }
 }
@@ -73,11 +72,9 @@ struct ProjectEditor: View {
     @State private var color = "blue"
     @State private var busy = false
     @State private var error: String?
-    @State private var scriptsShown = false
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack { Text(fridayString: project == nil ? "添加 Workspace" : "Workspace 背景").font(.title2.bold()); Spacer(); Button(friday: "取消") { dismiss() } }
-            if let project { ProjectCloneControl(store: store, project: project) }
+            HStack { Text(fridayString: project == nil ? "添加 Workspace" : "编辑 Workspace").font(.title2.bold()); Spacer(); Button(friday: "取消") { dismiss() } }
             TextField(friday: "Workspace 名称", text: $name).textFieldStyle(.roundedBorder)
             WorkspaceAppearancePicker(icon: $icon, color: $color)
             HStack {
@@ -88,31 +85,36 @@ struct ProjectEditor: View {
             }
             Text(friday: "Workspace 背景与约定").font(.headline)
             TextEditor(text: $context).frame(minHeight: 150).padding(8).overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
-            Text(friday: "目标、当前进展、你的偏好。此 Workspace 的任务都会读取这些内容。").font(.caption).foregroundStyle(.secondary)
+            Text(friday: "目标、当前进展、你的偏好。Friday 和 Pi 在此目录工作时会参考这些内容。").font(.caption).foregroundStyle(.secondary)
             if let error = error ?? store.error { Text(fridayString: error).font(.caption).foregroundStyle(.orange) }
             HStack {
                 if let project {
-                    Button(friday: "项目脚本…") { scriptsShown = true }.buttonStyle(FridayButtonStyle(compact: true))
-                    WorkspaceDeleteButton(store: store, project: project, busy: $busy, error: $error, onDeleted: { dismiss() })
+                    Button(friday: "删除 Workspace", role: .destructive) {
+                        busy = true
+                        Task {
+                            if await store.perform("/api/projects/\(project.id)", method: "DELETE") { dismiss() }
+                            busy = false
+                        }
+                    }
+                    .buttonStyle(FridayButtonStyle(compact: true))
+                    .disabled(busy || !store.connected)
                 }
-                Spacer(); Button(friday: "保存 Workspace") {
-                busy = true
-                Task { if await store.perform(project.map { "/api/projects/\($0.id)" } ?? "/api/projects", method: project == nil ? "POST" : "PUT", body: ["name": name, "path": path, "context": context, "icon": icon, "color": color]) { dismiss() }; busy = false }
-            }.buttonStyle(FridayButtonStyle(prominent: true)).disabled(busy || !WorkspaceStyle.validName(name) || path.isEmpty || !store.connected) }
+                Spacer()
+                Button(friday: "保存 Workspace") {
+                    busy = true
+                    Task {
+                        if await store.perform(project.map { "/api/projects/\($0.id)" } ?? "/api/projects", method: project == nil ? "POST" : "PUT", body: ["name": name, "path": path, "context": context, "icon": icon, "color": color]) { dismiss() }
+                        busy = false
+                    }
+                }
+                .buttonStyle(FridayButtonStyle(prominent: true))
+                .disabled(busy || !WorkspaceStyle.validName(name) || path.isEmpty || !store.connected)
+            }
         }.padding(26).disabled(busy)
         #if os(macOS)
         .frame(width: 560)
         #endif
         .interactiveDismissDisabled(busy)
-        .sheet(isPresented: $scriptsShown) { if let project {
-            VStack(spacing: 0) {
-                HStack { Spacer(); Button(friday: "完成") { scriptsShown = false } }.padding(12)
-                ProjectScriptsSettingsView(store: store, initialProjectId: project.id)
-            }
-            #if os(macOS)
-            .frame(width: 720, height: 650)
-            #endif
-        } }
         .onAppear {
             if let project {
                 name = project.name; path = project.path; context = project.context

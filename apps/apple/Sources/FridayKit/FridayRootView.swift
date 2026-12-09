@@ -6,13 +6,12 @@ import UIKit
 #endif
 
 enum FridaySection: String, CaseIterable, Identifiable {
-    case chat = "对话", inbox = "笔记", tasks = "任务", projects = "Workspace", memory = "记忆", settings = "设置"
+    case chat = "对话", inbox = "笔记", projects = "Workspace", memory = "记忆", settings = "设置"
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .chat: FridaySymbols.chat
         case .inbox: "scribble"
-        case .tasks: "checklist.unchecked"
         case .projects: "folder"
         case .memory: "sparkles"
         case .settings: "gear"
@@ -29,35 +28,24 @@ final class FridayNavigation: ObservableObject {
 public struct FridayRootView: View {
     @State private var store: FridayStore
     @StateObject private var navigation = FridayNavigation()
-    @State private var selectedTask: String?
-    @State private var workspaceScope: String?
-    @State private var draftProjectId: String?
-    @State private var taskDrafts: [String: AgentTaskDraft] = [:]
-    @State private var choosingMobileWorkspace = false
     @State private var selectedConversation: String?
-    private var localTasks: [WorkItem] { store.tasks.filter { $0.localAgent && $0.subagentOrigin == nil && $0.archivedAt == nil } }
-    @State private var mobileTab = 0
-    @State private var mobileTaskPath: [String] = []
     @State private var startingConversation = false
+    @State private var mobileTab = 0
     @FridayPreference(FridayPreferenceKeys.appearance) private var appearance: FridayAppearance = .system
     @FridayPreference(FridayPreferenceKeys.language) private var language: FridayLanguage = .chinese
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @State private var mobileKeyboardVisible = false
-    @State private var mobileModelChoice: TaskModelChoice?
     @State private var chatSidebarVisible = true
     @State private var showingChatSidebarSheet = false
-    @State private var taskSidebarVisible = true
     @State private var settingsSidebarVisible = true
     @State private var mobileSettingsSection: MobileSettingsSection = .connection
     @State private var wasInBackground = false
     #endif
     #if os(macOS)
-    @State private var taskSidebarWidth: Double = 250
-    @State private var settingsSection: FridaySettingsSection = .appearance
-    @State private var taskModelJump: TaskModelJumpContext?
-    @State private var taskTitleEditors: Set<UUID> = []
+    @State private var settingsSection: FridaySettingsSection = .general
     #endif
+
     public init() { _store = State(initialValue: FridayStore()) }
 
     #if os(macOS)
@@ -68,7 +56,6 @@ public struct FridayRootView: View {
     #endif
 
     public var body: some View {
-        let _ = TaskPresentationTiming.changes(Self.self)
         Group {
             #if os(macOS)
             HStack(spacing: 0) {
@@ -78,50 +65,35 @@ public struct FridayRootView: View {
                     content
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .modifier(FridayReadingSurface(isContainer: navigation.section == .tasks || navigation.section == .settings))
+                .modifier(FridayReadingSurface(isContainer: navigation.section == .chat || navigation.section == .settings))
                 .padding([.top, .trailing, .bottom], FridayTheme.windowEdgeInset)
             }
             .overlay(alignment: .top) {
-                // Overlay the drag target without reserving layout space:
-                // transcript content continues underneath it to the top edge.
                 FridayWindowDragRegion()
                     .frame(height: FridayTheme.windowDragHeight)
                     .padding(.leading, FridayTheme.sidebarWidth)
                     .accessibilityHidden(true)
             }
-            // The traffic lights sit over the rail; content reaches the top window edge.
             .ignoresSafeArea(.container, edges: .top)
             .background { FridayWindowBackground().ignoresSafeArea() }
-            .focusedSceneValue(\.newFridayConversation, { newTask() })
+            .focusedSceneValue(\.newFridayConversation, { newConversation() })
             .toolbarBackground(.hidden, for: .windowToolbar)
-            .frame(minWidth: 980, minHeight: 640)
+            .frame(minWidth: 920, minHeight: 620)
             #else
             FridayMobileRootContent(
                 store: store,
                 mobileTab: $mobileTab,
-                mobileTaskPath: $mobileTaskPath,
-                selectedTask: $selectedTask,
-                workspaceScope: $workspaceScope,
-                draftProjectId: $draftProjectId,
-                taskDrafts: $taskDrafts,
-                choosingMobileWorkspace: $choosingMobileWorkspace,
                 selectedConversation: $selectedConversation,
                 startingConversation: $startingConversation,
-                mobileModelChoice: $mobileModelChoice,
                 chatSidebarVisible: $chatSidebarVisible,
                 showingChatSidebarSheet: $showingChatSidebarSheet,
-                taskSidebarVisible: $taskSidebarVisible,
                 settingsSidebarVisible: $settingsSidebarVisible,
                 mobileSettingsSection: $mobileSettingsSection,
-                conversation: { conversation },
+                conversation: { conversationView },
                 inbox: { inbox },
-                tasksList: { tasksList },
-                mobileTaskDock: { mobileTaskDock },
-                mobileNewTaskSheet: { mobileNewTaskSheet },
                 connectionStatus: { connectionStatus },
-                newTask: newTask,
-                openConversation: openConversation,
-                openLocalTask: openLocalTask
+                newConversation: newConversation,
+                openConversation: openConversation
             )
             .modifier(FridayMobileAdaptiveHost())
             .environment(\.fridayMobileTabSelection, $mobileTab)
@@ -135,9 +107,6 @@ public struct FridayRootView: View {
             .onChange(of: mobileTab) { _, _ in
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
-            .onChange(of: mobileTaskPath) { _, path in
-                if let last = path.last { selectedTask = last }
-            }
             #endif
         }
         .font(FridayTheme.interfaceFont)
@@ -145,45 +114,25 @@ public struct FridayRootView: View {
         .tint(FridayTheme.accent)
         #if os(macOS)
         .buttonStyle(FridayDefaultButtonStyle())
-        .environment(\.fridayModelJump, $taskModelJump)
-        .environment(\.fridayTitleEditors, $taskTitleEditors)
         #endif
         .accentColor(FridayTheme.accent)
         .symbolRenderingMode(.monochrome)
         .environment(\.locale, language.locale)
-        .environment(\.fridayNewTaskOnBranch, openSameBranchDraft)
-        .environment(\.fridayTaskLifecycleNavigation, TaskLifecycleNavigation(selectedID: selectedLifecycleTask, archived: archiveSelectedTask, open: openLocalTask))
-        .onChange(of: TaskActionUndo.context(store), initial: true) { _, _ in store.taskUndo.synchronize(store) }
-        .onChange(of: store.tasks.map(\.id)) { _, _ in store.taskUndo.synchronize(store) }
-        #if os(macOS)
-        .background(TaskUndoKeyboard { store.taskUndo.undo(store: store) }.frame(width: 0, height: 0))
-        #endif
         .preferredColorScheme(appearance.colorScheme)
         .onChange(of: appearance, initial: true) { _, value in FridayPalette.shared.appearance = value }
-        .overlay(alignment: .bottomTrailing) { VStack(alignment: .trailing, spacing: 8) { ProjectPublicationNotices(store: store); TaskReviewGuideNotices(store: store) }.padding(16) }
-        .sheet(item: $store.reviewGuideOpenRequest) { target in TaskChangeRequestPanel(store: store, taskID: target.taskID, url: target.url, initialTab: "guide") }
         .task(id: store.connection.server) {
-            taskDrafts = TaskDraftCache.load([String: AgentTaskDraft].self, server: store.connection.server, context: "new-tasks") ?? [:]
-            await store.importSharedIdeas(); await store.connect()
-        }
-        .onChange(of: store.reviewGuideComposerHandoff?.id) { _, _ in
-            if let target = store.reviewGuideComposerHandoff, target.identity == store.connectionIdentity { openLocalTask(target.taskID) }
-        }
-        .onChange(of: store.changeRequestDraftHandoff?.id) { _, _ in openPreparedDraft() }
-        .onChange(of: taskDrafts) { _, drafts in
-            TaskDraftCache.save(drafts.isEmpty ? nil : drafts, server: store.connection.server, context: "new-tasks")
+            await store.importSharedIdeas()
+            await store.connect()
         }
         .onChange(of: scenePhase) { _, phase in
             #if os(iOS)
             if phase == .background {
                 wasInBackground = true
-                FridayClientLifecycle.enteredBackground()
                 store.syncOutboxInBackground()
             }
             if phase == .active {
                 let fromBackground = wasInBackground
                 wasInBackground = false
-                FridayClientLifecycle.cancelQuit()
                 Task { await HealthSync.shared.sync() }
                 Task { await store.handleSceneDidBecomeActive(fromBackground: fromBackground) }
             }
@@ -194,26 +143,31 @@ public struct FridayRootView: View {
             #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .fridayOpenConversation)) { note in
-            if let id = note.object as? String { UserDefaults.standard.removeObject(forKey: "friday.openConversation"); openConversation(id) }
+            if let id = note.object as? String {
+                UserDefaults.standard.removeObject(forKey: "friday.openConversation")
+                openConversation(id)
+            }
         }
         .onAppear {
-            if let id = UserDefaults.standard.string(forKey: "friday.openConversation") { UserDefaults.standard.removeObject(forKey: "friday.openConversation"); openConversation(id) }
+            if let id = UserDefaults.standard.string(forKey: "friday.openConversation") {
+                UserDefaults.standard.removeObject(forKey: "friday.openConversation")
+                openConversation(id)
+            }
         }
         #if os(iOS)
         .modifier(FridayMobileSoftTopEdge())
         #endif
-        #if os(macOS)
-        .onChange(of: store.connectionIdentity) { _, _ in taskModelJump = nil; taskTitleEditors = [] }
-        #endif
         .onOpenURL { url in
-            guard url.scheme == "friday", url.host == "capture", let components = URLComponents(url: url, resolvingAgainstBaseURL: false), let text = components.queryItems?.first(where: { $0.name == "text" })?.value else { return }
+            guard url.scheme == "friday", url.host == "capture",
+                  let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  let text = components.queryItems?.first(where: { $0.name == "text" })?.value else { return }
             Task { await store.saveIdea(text) }
         }
     }
 
     #if os(macOS)
     private var sidebar: some View {
-        FridaySidebar(navigation: navigation, activeTaskCount: store.tasks.filter(\.active).count)
+        FridaySidebar(navigation: navigation, activeCount: store.conversations.filter(\.active).count)
             .equatable()
     }
     #endif
@@ -225,9 +179,12 @@ public struct FridayRootView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(fridayString: store.connected ? "主机已连接" : "等待连接主机").font(.caption.weight(.medium))
-                if !store.outbox.isEmpty { Text(friday: "\(store.outbox.count) 条笔记待同步").font(.caption2).foregroundStyle(FridayTheme.secondaryText) }
+                if !store.outbox.isEmpty {
+                    Text(friday: "\(store.outbox.count) 条笔记待同步").font(.caption2).foregroundStyle(FridayTheme.secondaryText)
+                }
             }
-        }.accessibilityElement(children: .combine)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -240,12 +197,16 @@ public struct FridayRootView: View {
                 settingsSection = .devices
                 navigation.section = .settings
                 #else
-                mobileTab = 3
+                mobileTab = 2
                 #endif
-            }.buttonStyle(FridayButtonStyle(compact: true))
+            }
+            .buttonStyle(FridayButtonStyle(compact: true))
         }
-        .font(.caption).padding(12).background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 20).padding(.top, 8)
+        .font(.caption)
+        .padding(12)
+        .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
     }
 
     @ViewBuilder private var content: some View {
@@ -260,33 +221,26 @@ public struct FridayRootView: View {
 
     @ViewBuilder private func moduleContent(_ section: FridaySection) -> some View {
         switch section {
-        case .chat: conversation
-        case .inbox: inbox
-        case .tasks:
+        case .chat:
             #if os(macOS)
-            TaskPanelSplitView(width: $taskSidebarWidth, visible: true, panelOnLeadingEdge: true,
-                main: FridayRetainedPages(selection: selectedTask,
-                    scope: store.connectionIdentity + ":" + String(store.taskHistoryGeneration), capacity: 4,
-                    validKeys: Set([nil] + store.tasks.map { Optional($0.id) }), presentationID: selectedTask) {
-                    if let selectedTask { TaskDetail(store: store, id: selectedTask, onOpenTask: openLocalTask).id(selectedTask) }
-                    else {
-                        NewAgentTaskView(store: store, project: store.projects.first { $0.id == draftProjectId }, onSelectProject: { project in
-                            draftProjectId = project.id
-                        }, onCreated: openLocalTask, drafts: $taskDrafts)
-                        .fridayPaneSurface()
-                    }
-                }
-                .frame(minWidth: 420),
-                panel: {
-                    TaskWorkspaceSidebar(store: store, scope: $workspaceScope, draftProjectId: $draftProjectId, selectedTask: $selectedTask) {
-                        selectedTask = nil
-                    }
+            HStack(spacing: FridayTheme.paneSpacing) {
+                ConversationSidebar(
+                    store: store,
+                    selectedID: $selectedConversation,
+                    startingNew: $startingConversation,
+                    onNew: newConversation
+                )
+                .fridayPaneSurface()
+
+                conversationView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .fridayPaneSurface()
-                })
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             #else
-            tasksList
+            conversationView
             #endif
+        case .inbox: inbox
         case .projects: ProjectsView(store: store)
         case .memory: MemoriesView(store: store)
         case .settings:
@@ -299,269 +253,155 @@ public struct FridayRootView: View {
     }
 
     private var inbox: some View {
-        InboxView(store: store) { idea in Task { if let id = await store.delegate(idea) { openConversation(id) } } }
+        InboxView(store: store) { idea in
+            Task { if let id = await store.delegate(idea) { openConversation(id) } }
+        }
     }
 
-    @ViewBuilder private var conversation: some View {
-        if !startingConversation, let selectedConversation = selectedConversation ?? store.tasks.last(where: { $0.agent == "friday" })?.id, store.tasks.first(where: { $0.id == selectedConversation })?.agent == "friday" { TaskDetail(store: store, id: selectedConversation, onOpenTask: openLocalTask).id(selectedConversation) }
-        else { NewConversationView(store: store, onCreated: openConversation) }
+    private var activeConversationID: String? {
+        if let selectedConversation, store.conversations.contains(where: { $0.id == selectedConversation }) {
+            return selectedConversation
+        }
+        return store.conversations.max(by: { $0.updatedAt < $1.updatedAt })?.id
     }
 
-    private var selectedLifecycleTask: String? {
+    @ViewBuilder private var conversationView: some View {
+        if !startingConversation, let id = activeConversationID {
+            ConversationDetailView(store: store, id: id, onDeleted: {
+                if selectedConversation == id { selectedConversation = nil }
+            })
+            .id(id)
+        } else {
+            NewConversationView(store: store, onCreated: openConversation)
+        }
+    }
+
+    private func newConversation() {
+        startingConversation = true
+        selectedConversation = nil
         #if os(macOS)
-        navigation.section == .tasks ? selectedTask : nil
+        navigation.section = .chat
         #else
-        mobileTab == 2 ? (mobileTaskPath.last ?? selectedTask) : nil
-        #endif
-    }
-    private func archiveSelectedTask(_ id: String) {
-        guard selectedLifecycleTask == id else { return }
-        draftProjectId = store.tasks.first { $0.id == id }?.projectId
-        selectedTask = nil; mobileTaskPath = []
-    }
-    private func openConversation(_ id: String) { startingConversation = false; selectedConversation = id; navigation.section = .chat; mobileTab = 0 }
-
-    private func openPreparedDraft() {
-        guard let handoff = store.changeRequestDraftHandoff, handoff.identity == store.connectionIdentity,
-              store.projects.contains(where: { $0.id == handoff.result.projectId }) else { return }
-        let key = handoff.result.projectId
-        var draft = taskDrafts[key] ?? AgentTaskDraft(); draft.workspace = handoff.result.selection; draft.requestId = UUID().uuidString; taskDrafts[key] = draft
-        draftProjectId = key; workspaceScope = key; selectedTask = nil; navigation.section = .tasks; mobileTab = 2; mobileTaskPath = []
-        #if os(iOS)
-        choosingMobileWorkspace = true
+        mobileTab = 0
         #endif
     }
 
-    private func openSameBranchDraft(_ source: WorkItem) {
-        guard store.connected, store.taskExistingWorkspaceSupported, store.snapshotIdentity == store.connectionIdentity, source.subagentOrigin == nil,
-              let current = store.tasks.first(where: { $0.id == source.id && $0.cwd == source.cwd }),
-              let branch = current.git?.branch, let key = current.projectId,
-              store.projects.contains(where: { $0.id == key }) else { return }
-        var workspace = TaskWorkspaceSelection()
-        workspace.mode = current.git?.isWorktree == true ? "worktree" : "checkout"
-        workspace.branch = "refs/heads/" + branch; workspace.reuseTaskId = current.id
-        workspace.preparedBranch = branch; workspace.preparedPath = current.cwd
-        var draft = taskDrafts[key] ?? AgentTaskDraft(); draft.workspace = workspace; draft.requestId = UUID().uuidString; taskDrafts[key] = draft
-        draftProjectId = key; selectedTask = nil; navigation.section = .tasks; mobileTab = 2; mobileTaskPath = []
-        #if os(iOS)
-        choosingMobileWorkspace = true
+    private func openConversation(_ id: String) {
+        startingConversation = false
+        selectedConversation = id
+        #if os(macOS)
+        navigation.section = .chat
+        #else
+        mobileTab = 0
         #endif
     }
-    #if os(iOS)
-    private var mobileTaskDock: some View {
-        FridayMobileComposerDock() {
-            HStack(spacing: 0) {
-                Button { draftProjectId = nil; choosingMobileWorkspace = true } label: {
-                    Text("Let's do it.")
-                        .font(.body).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .padding(.leading, 16)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(FridaySymbolButtonStyle())
-                MobileTaskModelControl(store: store, selection: $mobileModelChoice)
-            }
-            .modifier(FridayMobileInputSurface())
-        }
-    }
-
-    private var mobileNewTaskSheet: some View {
-        NavigationStack {
-            Group {
-                if let project = store.projects.first(where: { $0.id == draftProjectId }),
-                   taskDrafts[project.id]?.workspace.preparationId != nil || taskDrafts[project.id]?.workspace.reuseTaskId != nil {
-                    NewAgentTaskView(store: store, project: project, onCreated: finishMobileTask, drafts: $taskDrafts)
-                } else { mobileWorkspaceChoices }
-            }.toolbar { Button(friday: "取消") { choosingMobileWorkspace = false } }
-        }
-        .environment(\.mobileNewTaskModel, $mobileModelChoice)
-    }
-    private func finishMobileTask(_ id: String) { choosingMobileWorkspace = false; openLocalTask(id) }
-    private var mobileWorkspaceChoices: some View {
-        NewAgentTaskView(store: store, project: store.projects.first { $0.id == draftProjectId }, onSelectProject: { draftProjectId = $0.id }, onCreated: finishMobileTask, drafts: $taskDrafts)
-            .navigationTitle(Text(friday: "新任务"))
-    }
-    #endif
-
-    private func openLocalTask(_ id: String) {
-        if let task = store.tasks.first(where: { $0.id == id }), let workspaceScope {
-            let defaults = UserDefaults.standard
-            let groups = TaskProjectSidebar.groups(store.projects, tasks: store.tasks,
-                mode: TaskProjectGrouping(rawValue: defaults.string(forKey: FridayPreferenceKeys.projectGrouping) ?? "") ?? .repository,
-                overrides: TaskProjectSidebar.dictionaries(defaults.data(forKey: FridayPreferenceKeys.projectGroupingOverrides) ?? Data())[store.connection.server] ?? [:])
-            if let group = groups.first(where: { $0.id == workspaceScope }), TaskProjectSidebar.filtered([task], group: group, projects: store.projects).isEmpty { self.workspaceScope = nil }
-        }
-        selectedTask = id; navigation.section = .tasks; mobileTab = 2; mobileTaskPath = [id]
-    }
-
-    private var tasksList: some View {
-        Group {
-            if localTasks.isEmpty {
-                EmptyPanel(icon: "checklist", title: "交给 Friday 一件事", subtitle: "从一个想法开始，或直接布置新任务。")
-            } else {
-                #if os(macOS)
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(localTasks.reversed()) { task in
-                            Button { selectedTask = task.id } label: {
-                                TaskRow(task: task, workspaceName: TaskWorkspaces.name(for: task, in: store.projects), workspace: TaskWorkspaces.project(for: task, in: store.projects), selected: selectedTask == task.id,
-                                    acknowledgeWake: { Task { await store.acknowledgeTaskWake(task) } }).padding(.horizontal, 12)
-                                    .foregroundStyle(FridayTheme.foreground)
-                            }.buttonStyle(TaskRowButtonStyle(selected: selectedTask == task.id))
-                                .accessibilityAddTraits(selectedTask == task.id ? .isSelected : [])
-                        }
-                    }.padding(.horizontal, 10)
-                }
-                #else
-                MobileTaskList(store: store)
-                #endif
-            }
-        }
-    }
-
-    private func newTask() { startingConversation = true; selectedConversation = nil; navigation.section = .chat; mobileTab = 0 }
 }
 
 #if os(macOS)
-/// Task output changes the store frequently; the rail only needs navigation
-/// and the active count. Keep its symbols, hover and focus state independent.
 private struct FridaySidebar: View, Equatable {
     @ObservedObject var navigation: FridayNavigation
-    let activeTaskCount: Int
-    @FocusState private var focusedSection: FridaySection?
-    @State private var activations: [FridaySection: Int] = [:]
+    let activeCount: Int
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.navigation === rhs.navigation && lhs.activeTaskCount == rhs.activeTaskCount
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.navigation === rhs.navigation && lhs.activeCount == rhs.activeCount
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            VStack(spacing: 8) {
-                ForEach(FridaySection.allCases.filter { $0 != .settings }) { item in row(item) }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 9) {
+                FridayMark(size: 24)
+                Text("Friday")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 16)
-            FridayUpdateNoticeButton()
-            row(.settings)
-                .help(Text(friday: "设置（⌘,）"))
-        }
-        .padding(.top, FridayTheme.sidebarTopInset)
-        .padding(.bottom, 12)
-        .frame(width: FridayTheme.sidebarWidth)
-        .frame(maxHeight: .infinity)
-        .overlay(alignment: .top) {
-            if #available(macOS 15.0, *) {
-                FridayWindowControls().frame(height: FridayTheme.sidebarTopInset)
-            }
-        }
-    }
+            .padding(.horizontal, 12)
+            .padding(.top, 42)
+            .padding(.bottom, 12)
 
-    private func row(_ item: FridaySection) -> some View {
-        let animatesSymbol = item == .inbox || item == .settings
-        return Button {
-            if animatesSymbol { activations[item, default: 0] += 1 }
-            if navigation.section != item { navigation.section = item }
-        } label: {
-            if animatesSymbol {
-                Label {
-                    Text(fridayString: item.rawValue)
-                } icon: {
-                    FridaySidebarSymbolImage(systemName: item.icon,
-                                             motion: item == .settings ? .rotate : .drawOn)
+            ForEach(FridaySection.allCases) { item in
+                let selected = navigation.section == item
+                Button {
+                    navigation.section = item
+                } label: {
+                    HStack(spacing: 9) {
+                        FridaySidebarSymbolImage(systemName: item.icon, selected: selected)
+                            .font(.system(size: 13.5, weight: .regular))
+                            .frame(width: 18)
+                        Text(fridayString: item.rawValue)
+                            .font(.system(size: 13, weight: selected ? .medium : .regular))
+                        Spacer(minLength: 0)
+                        if item == .chat && activeCount > 0 {
+                            Text("\(activeCount)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(FridayTheme.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(FridayTheme.accent.opacity(0.12), in: Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .contentShape(RoundedRectangle(cornerRadius: 8))
                 }
-                .fridaySidebarSymbolFeedback(value: activations[item, default: 0])
-            } else {
-                Label(friday: item.rawValue, systemImage: item.icon)
+                .buttonStyle(FridaySidebarButtonStyle(selected: selected))
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
+            Spacer(minLength: 0)
         }
-        .buttonStyle(FridaySidebarButtonStyle(selected: navigation.section == item, focused: focusedSection == item))
-        .focused($focusedSection, equals: item)
-        .focusEffectDisabled()
-        .help(Text(fridayString: item.rawValue))
-        .accessibilityAddTraits(navigation.section == item ? .isSelected : [])
-        .accessibilityValue(item == .tasks && activeTaskCount > 0
-            ? Text(friday: "\(activeTaskCount) 个进行中的任务") : Text(""))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 14)
+        .frame(width: FridayTheme.sidebarWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 
 private struct FridaySidebarButtonStyle: ButtonStyle {
     let selected: Bool
-    let focused: Bool
-
     func makeBody(configuration: Configuration) -> some View {
-        FridaySidebarButtonBody(configuration: configuration, selected: selected, focused: focused)
+        FridaySidebarButtonBody(configuration: configuration, selected: selected)
     }
 }
 
 private struct FridaySidebarButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let selected: Bool
-    let focused: Bool
     @State private var hovering = false
 
     var body: some View {
         configuration.label
-            .labelStyle(.iconOnly)
-            .font(.system(size: FridayTheme.sidebarIconSize, weight: .regular))
-            .symbolRenderingMode(.monochrome)
-            .foregroundStyle(selected || focused ? .primary : .secondary)
-            .frame(width: FridayTheme.sidebarButtonSize, height: FridayTheme.sidebarButtonSize)
-            .background {
-                RoundedRectangle(cornerRadius: FridayTheme.sidebarCornerRadius)
-                    .fill(.primary.opacity(configuration.isPressed ? 0.14 : selected ? 0.09 : hovering ? 0.055 : 0))
-            }
-            .contentShape(RoundedRectangle(cornerRadius: FridayTheme.sidebarCornerRadius))
+            .foregroundStyle(selected ? FridayTheme.foreground : FridayTheme.secondaryText)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(.primary.opacity(selected ? 0.08 : (configuration.isPressed ? 0.09 : (hovering ? 0.045 : 0))))
+            )
             .onHover { hovering = $0 }
             .fridayInteractiveCursor()
     }
 }
 #else
 @MainActor
-private struct FridayMobileRootContent<Conversation: View, Inbox: View, TasksList: View, TaskDock: View, NewTaskSheet: View, ConnectionStatus: View>: View {
+private struct FridayMobileRootContent<Conversation: View, Inbox: View, ConnectionStatus: View>: View {
     @Bindable var store: FridayStore
     @Binding var mobileTab: Int
-    @Binding var mobileTaskPath: [String]
-    @Binding var selectedTask: String?
-    @Binding var workspaceScope: String?
-    @Binding var draftProjectId: String?
-    @Binding var taskDrafts: [String: AgentTaskDraft]
-    @Binding var choosingMobileWorkspace: Bool
     @Binding var selectedConversation: String?
     @Binding var startingConversation: Bool
-    @Binding var mobileModelChoice: TaskModelChoice?
     @Binding var chatSidebarVisible: Bool
     @Binding var showingChatSidebarSheet: Bool
-    @Binding var taskSidebarVisible: Bool
     @Binding var settingsSidebarVisible: Bool
     @Binding var mobileSettingsSection: MobileSettingsSection
     @ViewBuilder let conversation: () -> Conversation
     @ViewBuilder let inbox: () -> Inbox
-    @ViewBuilder let tasksList: () -> TasksList
-    @ViewBuilder let mobileTaskDock: () -> TaskDock
-    @ViewBuilder let mobileNewTaskSheet: () -> NewTaskSheet
     @ViewBuilder let connectionStatus: () -> ConnectionStatus
-    let newTask: () -> Void
+    let newConversation: () -> Void
     let openConversation: (String) -> Void
-    let openLocalTask: (String) -> Void
 
     @Environment(\.fridayMobileLayout) private var layout
 
     private var activeConversationID: String? {
-        selectedConversation ?? store.tasks.last(where: { $0.agent == "friday" })?.id
+        selectedConversation ?? store.conversations.max(by: { $0.updatedAt < $1.updatedAt })?.id
     }
 
     var body: some View {
-        tabContent
-            .modifier(FridayVerticalBarCompression())
-            .onChange(of: layout.isWideSplitLayout) { _, isWide in
-                if isWide {
-                    showingChatSidebarSheet = false
-                    choosingMobileWorkspace = false
-                }
-            }
-    }
-
-    private var tabContent: some View {
         TabView(selection: $mobileTab) {
             chatTab
                 .tabItem { Label(friday: "对话", systemImage: "ellipsis.message") }
@@ -571,13 +411,12 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, TasksLis
                 .tabItem { Label(friday: "笔记", systemImage: "scribble") }
                 .tag(1)
 
-            tasksTab
-                .tabItem { Label(friday: "任务", systemImage: "checklist") }
-                .tag(2)
-
             settingsTab
                 .tabItem { Label(friday: "设置", systemImage: "gear") }
-                .tag(3)
+                .tag(2)
+        }
+        .onChange(of: layout.isWideSplitLayout) { _, isWide in
+            if isWide { showingChatSidebarSheet = false }
         }
     }
 
@@ -591,7 +430,7 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, TasksLis
                     startingNew: startingConversation,
                     isSheet: false,
                     select: openConversation,
-                    createNew: newTask,
+                    createNew: newConversation,
                     dismiss: nil
                 )
             } detail: {
@@ -607,7 +446,7 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, TasksLis
                             startingNew: startingConversation,
                             isSheet: true,
                             select: openConversation,
-                            createNew: newTask,
+                            createNew: newConversation,
                             dismiss: { showingChatSidebarSheet = false }
                         )
                         .navigationTitle(Text(friday: "对话"))
@@ -633,85 +472,14 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, TasksLis
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         FridayMobileSidebarToggleButton(isOpen: layout.isWideSplitLayout ? chatSidebarVisible : showingChatSidebarSheet) {
-                            if layout.isWideSplitLayout {
-                                chatSidebarVisible.toggle()
-                            } else {
-                                showingChatSidebarSheet = true
-                            }
+                            if layout.isWideSplitLayout { chatSidebarVisible.toggle() }
+                            else { showingChatSidebarSheet = true }
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(friday: "新对话", systemImage: "square.and.pencil", action: newTask)
+                        Button(friday: "新对话", systemImage: "square.and.pencil", action: newConversation)
                     }
                 }
-        }
-    }
-
-    @ViewBuilder
-    private var tasksTab: some View {
-        if layout.isWideSplitLayout {
-            FridayMobileSplitShell(sidebarVisible: taskSidebarVisible) {
-                MobileTaskSidebar(
-                    store: store,
-                    scope: $workspaceScope,
-                    selectedTask: $selectedTask,
-                    newTask: {
-                        selectedTask = nil
-                        mobileTaskPath = []
-                    },
-                    openTask: openLocalTask
-                )
-            } detail: {
-                NavigationStack {
-                    Group {
-                        if let selectedTask, store.tasks.contains(where: { $0.id == selectedTask && $0.archivedAt == nil }) {
-                            TaskDetail(store: store, id: selectedTask, onOpenTask: openLocalTask)
-                                .id(selectedTask)
-                        } else {
-                            NewAgentTaskView(
-                                store: store,
-                                project: store.projects.first { $0.id == draftProjectId },
-                                onSelectProject: { draftProjectId = $0.id },
-                                onCreated: openLocalTask,
-                                drafts: $taskDrafts
-                            )
-                            .environment(\.mobileNewTaskModel, $mobileModelChoice)
-                        }
-                    }
-                    .fridayMobileHomeNavigation()
-                    .navigationTitle("")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            FridayMobileSidebarToggleButton(isOpen: taskSidebarVisible) {
-                                taskSidebarVisible.toggle()
-                            }
-                        }
-                        if mobileTab == 2 {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                TaskSearchControl(store: store, scope: workspaceScope, openTask: openLocalTask)
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            NavigationStack(path: $mobileTaskPath) {
-                tasksList()
-                    .fridayMobilePageTitle("任务")
-                    .fridayMobileBottomBar { mobileTaskDock() }
-                    .fridayMobileHomeNavigation()
-                    .navigationDestination(for: String.self) { id in
-                        TaskDetail(store: store, id: id, onOpenTask: openLocalTask)
-                            .toolbar(.hidden, for: .tabBar)
-                    }
-                    .toolbar {
-                        if mobileTab == 2 {
-                            TaskSearchControl(store: store, openTask: openLocalTask)
-                        }
-                    }
-                    .sheet(isPresented: $choosingMobileWorkspace) { mobileNewTaskSheet() }
-            }
         }
     }
 
@@ -757,20 +525,6 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, TasksLis
                 .navigationTitle(Text(friday: "我的 Friday"))
             }
         }
-    }
-}
-
-private struct FridayVerticalBarCompression: ViewModifier {
-    @ViewBuilder func body(content: Content) -> some View {
-        #if compiler(>=6.4)
-        if #available(iOS 27.1, *) {
-            content.toolbarVerticalCompressionBehavior(.prefersTabBar)
-        } else {
-            content
-        }
-        #else
-        content
-        #endif
     }
 }
 #endif

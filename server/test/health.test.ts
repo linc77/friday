@@ -14,7 +14,7 @@ import { healthUpload, nextDaily } from '../src/health.js';
 import { healthConversationId } from '../src/proactive.js';
 import type { PushSender } from '../src/notifications.js';
 
-const noLocalAgent = { run: async () => { throw new Error('No local executor expected'); }, answer: async () => {}, steer: async () => {} };
+const noLocalAgent = { run: async () => { throw new Error('No local executor expected'); }, answer: async () => {}, cancel: async () => {} };
 const until = async (predicate: () => Promise<boolean>) => {
   const end = Date.now() + 6000;
   while (Date.now() < end) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
@@ -26,7 +26,7 @@ async function setup(push?: PushSender) {
   const faux = fauxProvider({ tokensPerSecond: 100000 }); const models = createModels(); models.setProvider(faux.provider);
   const agent = { models, model: { provider: faux.getModel().provider, modelId: faux.getModel().id } };
   const options = { push: push ?? { configured: false, send: async () => ({ status: 'unavailable' as const }) }, now: () => clock, pollMs: 20 };
-  let engine = await new Engine(directory, noLocalAgent, agent, undefined, options).open();
+  let engine = await new Engine(directory, noLocalAgent, agent, options).open();
   const auth = new Auth(directory); const code = auth.createPairing(); const phone = auth.pair(code.code, 'iPhone', 'test');
   let api = createAPI(engine, auth, () => []);
   const call = async (path: string, body?: object, token = phone.token, method = body ? 'POST' : 'GET') => {
@@ -44,7 +44,7 @@ async function setup(push?: PushSender) {
   };
   return { get engine() { return engine; }, directory, auth, phone, call, upload, enable, faux,
     advance: (milliseconds: number) => { clock += milliseconds; },
-    reopen: async () => { await engine.close(); engine = await new Engine(directory, noLocalAgent, agent, undefined, options).open(); api = createAPI(engine, auth, () => []); },
+    reopen: async () => { await engine.close(); engine = await new Engine(directory, noLocalAgent, agent, options).open(); api = createAPI(engine, auth, () => []); },
     cleanup: async () => { await engine.close(); auth.close(); await rm(directory, { recursive: true, force: true }); },
   };
 }

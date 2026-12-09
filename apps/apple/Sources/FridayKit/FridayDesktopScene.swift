@@ -15,12 +15,11 @@ public struct FridayDesktopScene: Scene {
         Window(Text(FridayAppName.displayName), id: "main") {
             FridayRootView(store: store, navigation: navigation)
         }
-        .defaultSize(width: 1180, height: 780)
+        .defaultSize(width: 1120, height: 760)
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .commands {
             FridayConversationCommands()
-            FridayTaskCommands(workspaceNavigation: navigation)
             CommandGroup(replacing: .appSettings) {
                 Button(friday: "设置…") {
                     navigation.section = .settings
@@ -57,5 +56,4 @@ private struct FridayConversationCommands: Commands {
         }
     }
 }
-
 #endif

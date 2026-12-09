@@ -39,10 +39,7 @@ struct AgentMarkdown: View {
     @State private var fragmentRequest: MarkdownFragmentRequest? = nil
     @Environment(\.markdownScrollTo) private var scrollTo
     @Environment(\.markdownMediaContext) private var mediaContext
-    @Environment(\.taskFileOpen) private var fileOpen
-    @Environment(\.taskBrowserOpen) private var browserOpen
     @Environment(\.markdownTaskToggle) private var taskToggle
-    @Environment(\.taskCitationDocument) private var citationModel
     @State private var visibleImages: [MarkdownImage] = []
     @State private var imagePreview: MarkdownImagePreview?
     @State private var videoPreview: MarkdownVideoPreview?
@@ -58,7 +55,6 @@ struct AgentMarkdown: View {
         .tint(FridayTheme.link)
         .lineSpacing(bodyLineSpacing ?? reading.lineSpacing)
         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-        .overlay { if let citationModel { TaskCitationSelectionOverlay(model:citationModel) } }
         .environment(\.markdownNavigation, navigation)
         .environment(\.markdownParagraphSpacing, bodyParagraphSpacing)
         .environment(\.markdownListItemSpacing, bodyListItemSpacing)
@@ -93,7 +89,6 @@ struct AgentMarkdown: View {
                 fragmentRequest = MarkdownFragmentRequest(target: target.fragment); return .handled
             }
             if MarkdownMediaKind.video(url.absoluteString), MarkdownMediaSource.classify(url.absoluteString, workspacePath: workspacePath) != .blocked {
-                if let fileOpen, let location = TaskFileNavigation.location(url.absoluteString, basePath: workspacePath, workspaceRoot: fileOpen.root) { fileOpen.open(location); return .handled }
                 #if os(macOS)
                 if !NSEvent.modifierFlags.intersection([.command, .control, .shift, .option]).isEmpty { return .systemAction(url) }
                 #endif
@@ -105,18 +100,11 @@ struct AgentMarkdown: View {
                 #endif
                 imagePreview = MarkdownImageGallery.selection(MarkdownImage(source: url.absoluteString, alt: url.lastPathComponent, title: nil, link: nil), visible: galleryImages ?? visibleImages); return .handled
             }
-            if let fileOpen, let location = TaskFileNavigation.location(url.absoluteString, basePath: workspacePath, workspaceRoot: fileOpen.root, allowHost: true) {
-                if location.path.hasPrefix("/"), MarkdownImageGallery.isImageLink(url.absoluteString) {
-                    imagePreview = MarkdownImageGallery.selection(MarkdownImage(source: url.absoluteString, alt: url.lastPathComponent, title: nil, link: nil), visible: visibleImages)
-                } else { fileOpen.open(location) }
-                return .handled
-            }
             guard let target = MarkdownLinkPolicy.target(url.absoluteString, workspacePath: workspacePath, canOpenLocalFiles: canOpenLocalFiles) else { return .handled }
             #if os(macOS)
             if target.isFileURL { NSWorkspace.shared.open(target); return .handled }
             if !NSEvent.modifierFlags.intersection([.command,.control,.shift,.option]).isEmpty {return .systemAction(target)}
             #endif
-            if browserOpen?(target)==true {return .handled}
             return .systemAction(target)
         })
     }
@@ -124,13 +112,11 @@ struct AgentMarkdown: View {
 
 private struct MarkdownBlockGroup: View {
     let blocks: [MarkdownBlock]; let compact: Bool; let canOpenLocalFiles: Bool; let workspacePath: String?; let isStreaming: Bool
-    @Environment(\.taskCitationPath) private var citationPath
     @Environment(\.markdownParagraphSpacing) private var paragraphSpacing
     var body: some View {
         VStack(alignment: .leading, spacing: paragraphSpacing ?? (compact ? 10 : 16)) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 MarkdownBlockView(block: block, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, isStreaming: isStreaming)
-                    .environment(\.taskCitationPath,citationPath+[index])
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -140,19 +126,18 @@ private struct MarkdownBlockView: View {
     @ReadingPreferences private var reading: ReadingStyle
     let block: MarkdownBlock; let compact: Bool; let canOpenLocalFiles: Bool; let workspacePath: String?; let isStreaming: Bool
     @Environment(\.markdownTaskToggle) private var taskToggle
-    @Environment(\.taskCitationPath) private var citationPath
     @Environment(\.markdownListItemSpacing) private var listItemSpacing
-    private func inline(_ value: MarkdownInline,role:TaskCitationTextRole? = nil) -> MarkdownInlineView {
-        MarkdownInlineView(value: value, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath,role:role)
+    private func inline(_ value: MarkdownInline, headingLevel: Int? = nil) -> MarkdownInlineView {
+        MarkdownInlineView(value: value, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, headingLevel: headingLevel)
     }
-    private func nested(_ blocks: [MarkdownBlock],suffix:[Int] = [1]) -> AnyView {
-        AnyView(MarkdownBlockGroup(blocks: blocks, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, isStreaming: isStreaming).environment(\.taskCitationPath,citationPath+suffix))
+    private func nested(_ blocks: [MarkdownBlock]) -> AnyView {
+        AnyView(MarkdownBlockGroup(blocks: blocks, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, isStreaming: isStreaming))
     }
     var body: some View {
         switch block {
         case .paragraph(let value): inline(value)
         case .heading(let level, let value):
-            inline(value,role:.heading(level)).font(Font(ReadingStyle.semibold(reading.nativeFont(scale: ReadingStyle.headingScale(level)))))
+            inline(value, headingLevel: level).font(Font(ReadingStyle.semibold(reading.nativeFont(scale: ReadingStyle.headingScale(level)))))
                 .padding(.top, compact ? 4 : 10).accessibilityAddTraits(.isHeader)
         case .code(let fence):
             if fence.language == "mermaid" { MermaidCodeBlock(fence: fence, isStreaming: isStreaming) }
@@ -173,14 +158,14 @@ private struct MarkdownBlockView: View {
                                 }
                             } else { Text(list.start.map { "\($0 + UInt(index))." } ?? "•").monospacedDigit() }
                         }.foregroundStyle(FridayTheme.secondaryText).frame(minWidth: width, alignment: .trailing).padding(.top, 2)
-                        nested(item.blocks,suffix:[1,index])
+                        nested(item.blocks)
                     }
                 }
             }
         case .quote(let blocks):
             HStack(alignment: .top, spacing: 12) {
                 Rectangle().fill(.primary.opacity(0.16)).frame(width: 3)
-                nested(blocks).foregroundStyle(FridayTheme.secondaryText).environment(\.taskCitationSecondary,true)
+                nested(blocks).foregroundStyle(FridayTheme.secondaryText)
             }.fixedSize(horizontal: false, vertical: true)
         case .alert(let kind, let blocks):
             HStack(alignment: .top, spacing: 12) {
@@ -195,7 +180,7 @@ private struct MarkdownBlockView: View {
             MarkdownTableView(table: table, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath)
         case .html(let value): Text(verbatim: value).font(.system(.callout, design: .monospaced))
         case .details(let value): MarkdownDetailsView(value: value, content: nested(value.blocks)) {
-            if value.summary.fragments.isEmpty { Text(friday: "详细内容") } else { inline(value.summary).environment(\.taskCitationDocument,nil) }
+            if value.summary.fragments.isEmpty { Text(friday: "详细内容") } else { inline(value.summary) }
         }
         case .anchor(let id, let children): nested(children).modifier(MarkdownAnchors(ids: [id]))
         case .indent(let children): nested(children).padding(.leading, 20)
@@ -215,12 +200,9 @@ private struct MarkdownBlockView: View {
 private struct MarkdownInlineView: View {
     @ReadingPreferences private var reading: ReadingStyle
     let value: MarkdownInline; let compact: Bool; let canOpenLocalFiles: Bool; let workspacePath: String?
-    var role:TaskCitationTextRole? = nil
-    var maximumLines:Int? = nil
-    @Environment(\.taskCitationDocument) private var citationModel
-    @Environment(\.taskCitationSecondary) private var citationSecondary
+    var headingLevel: Int? = nil
+    var maximumLines: Int? = nil
     @Environment(\.markdownNavigation) private var navigation
-    @Environment(\.taskFileOpen) private var fileOpen
     private enum Part { case text([MarkdownRun]), image(MarkdownImage) }
     private var parts: [Part] {
         var parts: [Part] = [], runs: [MarkdownRun] = []
@@ -235,11 +217,10 @@ private struct MarkdownInlineView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+            ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                 switch part {
                 case .text(let runs):
-                    if citationModel != nil || runs.contains(where: { $0.style.contains(.code) || $0.style.contains(.keyboard) }) { TaskCitationSelectableText(value:TaskCitationTextStyle.runs(runs,role:role ?? (compact ? .callout:.body),links:runs.map { link($0.link) },secondary:citationSecondary,reading:reading),part:index,maximumLines:maximumLines) }
-                    else { Text(attributed(runs)).frame(maxWidth: .infinity, alignment: .leading) }
+                    Text(attributed(runs)).lineLimit(maximumLines).frame(maxWidth: .infinity, alignment: .leading)
                 case .image(let image):
                     if MarkdownMediaKind.video(image.source) { MarkdownVideoView(image: image, workspacePath: workspacePath) }
                     else { MarkdownImageView(image: image, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath) }
@@ -261,7 +242,7 @@ private struct MarkdownInlineView: View {
             if run.style.contains(.strong) {
                 let base: Font
                 if let font = value.font { base = font }
-                else if case .heading(let level) = role {
+                else if let level = headingLevel {
                     base = Font(reading.nativeFont(scale: ReadingStyle.headingScale(level)))
                 } else { base = compact ? reading.compactFont : reading.bodyFont }
                 value.font = base.weight(.semibold)
@@ -270,17 +251,11 @@ private struct MarkdownInlineView: View {
             if let link = run.link {
                 value.link = navigation?.target(link) != nil ? URL(string: link)
                     : MarkdownMediaKind.video(link) ? MarkdownMediaKind.link(link, workspace: workspacePath)
-                    : fileOpen?.target(link, basePath: workspacePath) ?? MarkdownLinkPolicy.target(link, workspacePath: workspacePath, canOpenLocalFiles: canOpenLocalFiles)
+                    : MarkdownLinkPolicy.target(link, workspacePath: workspacePath, canOpenLocalFiles: canOpenLocalFiles)
             }
             result.append(value)
         }
         return result
-    }
-    private func link(_ value:String?) -> URL? {
-        guard let value else { return nil }
-        return navigation?.target(value) != nil ? URL(string:value)
-            : MarkdownMediaKind.video(value) ? MarkdownMediaKind.link(value,workspace:workspacePath)
-            : fileOpen?.target(value,basePath:workspacePath) ?? MarkdownLinkPolicy.target(value,workspacePath:workspacePath,canOpenLocalFiles:canOpenLocalFiles)
     }
 }
 
@@ -289,16 +264,15 @@ private struct MarkdownTableView: View {
     @State private var expanded = true
     @State private var copied = false
     @State private var copyID = UUID()
-    @Environment(\.taskCitationPath) private var citationPath
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             ScrollView(.horizontal) {
                 Grid(alignment: .topLeading, horizontalSpacing: 24, verticalSpacing: 12) {
-                    GridRow { ForEach(table.headers.indices, id: \.self) { cell(table.headers[$0],row:0,column:$0).fontWeight(table.headerIsStyled ? .semibold : .regular) } }
+                    GridRow { ForEach(table.headers.indices, id: \.self) { cell(table.headers[$0], column: $0).fontWeight(table.headerIsStyled ? .semibold : .regular) } }
                     Divider().gridCellColumns(max(1, table.headers.count))
                     ForEach(table.rows.indices, id: \.self) { row in
                         GridRow { ForEach(table.headers.indices, id: \.self) { column in
-                            cell(column < table.rows[row].count ? table.rows[row][column] : .text(""),row:row+1,column:column)
+                            cell(column < table.rows[row].count ? table.rows[row][column] : .text(""), column: column)
                         } }
                     }
                 }.padding(14)
@@ -324,10 +298,9 @@ private struct MarkdownTableView: View {
             if !Task.isCancelled { copied = false }
         }
     }
-    private func cell(_ value: MarkdownInline,row:Int,column: Int) -> some View {
+    private func cell(_ value: MarkdownInline, column: Int) -> some View {
         let alignment = column < table.alignments.count ? table.alignments[column] : .left
-        return MarkdownInlineView(value: value, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath,maximumLines:expanded ? nil:1)
-            .environment(\.taskCitationPath,citationPath+[2,row,column])
+        return MarkdownInlineView(value: value, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, maximumLines: expanded ? nil : 1)
             .lineLimit(expanded ? nil : 1).frame(minWidth: 70, maxWidth: 320, alignment: alignment == .right ? .trailing : alignment == .center ? .center : .leading)
             .gridColumnAlignment(alignment == .right ? .trailing : alignment == .center ? .center : .leading)
     }
@@ -347,7 +320,6 @@ struct AgentCodeBlock: View {
     @State private var wrapped = true
     private var wrap: Binding<Bool> { wrapping ?? $wrapped }
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.taskCitationDocument) private var citationModel
     @State private var highlighted: CodeHighlight? = nil
     @State private var highlightedKey: HighlightKey? = nil
     private struct HighlightKey: Hashable { let text: String; let language: String; let dark: Bool; let theme: String }
@@ -383,10 +355,7 @@ struct AgentCodeBlock: View {
             }
     }
     private var code: some View {
-        Group {
-            if citationModel != nil { TaskCitationSelectableText(value:TaskCitationTextStyle.code(text,highlight:highlightedKey == highlightKey ? highlighted:nil,reading:reading),part:0) }
-            else { Text(highlightedText).font(reading.codeFont).lineSpacing(4).textSelection(.enabled) }
-        }.padding(14)
+        Text(highlightedText).font(reading.codeFont).lineSpacing(4).textSelection(.enabled).padding(14)
     }
     private var highlightedText: AttributedString {
         guard highlightedKey == highlightKey, let highlighted else { return AttributedString(text) }

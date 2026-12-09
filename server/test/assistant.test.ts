@@ -8,13 +8,12 @@ import { createModels, fauxProvider, fauxAssistantMessage, fauxToolCall, type Cr
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import type { ConversationId } from '@earendil-works/pi-durable';
 import { Engine } from '../src/engine.js';
-import { defaultCodexSettings, saveCodexSettings } from '../src/codex-settings.js';
 import { ModelCredentials } from '../src/model.js';
 import { Auth } from '../src/auth.js';
 import { createAPI } from '../src/api.js';
 import type { Executor, Workspace } from '../src/types.js';
 
-const noCodex: Executor = { run: async () => { throw new Error('Codex must not run'); }, answer: async () => {}, steer: async () => {} };
+const noCodex: Executor = { run: async () => { throw new Error('Pi must not run'); }, answer: async () => {}, cancel: async () => {} };
 const input = (requestId: string) => ({ prompt: '请记住我喜欢中文回答，并收集下周整理读书笔记的想法', mode: 'assistant' as const, projectId: null, requestId });
 async function until(engine: Engine, predicate: (s: Workspace) => boolean) {
   const limit = Date.now() + 8000;
@@ -195,7 +194,6 @@ test('Friday resumes a pending question after restart and cancels its own model 
 test('Credential storage stays private and paired devices cannot change provider settings', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'friday-oauth-')); const engine = await new Engine(directory).open(); const auth = new Auth(directory);
   try {
-    await saveCodexSettings(directory, { ...defaultCodexSettings, binaryPath: '/nonexistent/friday-test-codex' });
     const file = join(directory, 'test-auth.json'); const store = new ModelCredentials(file);
     const credential: Credential = { type: 'oauth', access: 'test-access', refresh: 'test-refresh', expires: 100 };
     await store.modify('openai', async () => credential);
@@ -207,7 +205,6 @@ test('Credential storage stays private and paired devices cannot change provider
     const state = await (await app.request('/api/model', { headers })).json();
     assert.equal(state.connected, false); assert.equal(state.login, undefined);
     assert.equal((await app.request('/api/model/key', { method: 'PUT', headers, body: '{}' })).status, 403);
-    await assert.rejects(engine.createTask(input('no-login')), /DeepSeek/);
   } finally { await engine.close(); auth.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -216,12 +213,13 @@ test('Interrupted delegated side effects are not replayed by the native loop', a
   let calls = 0;
   const executor: Executor = { ...noCodex, run: async request => {
     calls++; await request.update({ kind: 'session', threadId: 'persist-before-work' });
+    await request.beforeStart?.();
     await writeFile(join(directory, 'side-effect'), 'already done');
     request.signal.throwIfAborted();
     await new Promise<void>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(new Error('interrupted')), { once: true }));
     return 'unreachable';
   } };
-  faux.setResponses([fauxAssistantMessage(fauxToolCall('delegate_codex', { task: 'Implement the requested change' }), { stopReason: 'toolUse' }),
+  faux.setResponses([fauxAssistantMessage(fauxToolCall('delegate_pi', { task: 'Implement the requested change' }), { stopReason: 'toolUse' }),
     ctx => { assert.match(JSON.stringify(ctx), /interrupted/i); return fauxAssistantMessage('外部调用已中断，需要先核对结果。'); }]);
   let engine = await new Engine(directory, executor, options).open();
   try {
@@ -234,7 +232,7 @@ test('Interrupted delegated side effects are not replayed by the native loop', a
     await engine.close(); engine = await new Engine(directory, executor, options).open();
     await until(engine, s => s.tasks[0].status === 'completed');
     const child = (await engine.snapshot()).tasks.find(t => t.parentId === id)!;
-    assert.equal(child.agent, 'codex'); assert.equal(child.status, 'interrupted');
+    assert.equal(child.agent, 'pi'); assert.equal(child.status, 'interrupted');
     assert.equal((await engine.snapshot()).tasks[0].threadId, null);
     assert.equal(calls, 1); assert.equal(await readFile(join(directory, 'side-effect'), 'utf8'), 'already done');
   } finally { await engine.close(); await rm(directory, { recursive: true, force: true }); }
@@ -261,13 +259,13 @@ test('Friday delegates to an independent task and reports its result through its
   const directory = await mkdtemp(join(tmpdir(), 'friday-child-result-')); const { faux, options } = model();
   let calls = 0;
   const executor: Executor = { ...noCodex, run: async request => {
-    calls++; assert.equal(request.task.agent, 'codex'); assert.ok(request.task.parentId);
+    calls++; assert.equal(request.task.agent, 'pi'); assert.ok(request.task.parentId);
     await request.update({ kind: 'session', threadId: 'child-thread' });
-    return 'Codex child result';
+    return 'Pi child result';
   } };
   faux.setResponses([
-    fauxAssistantMessage(fauxToolCall('delegate_codex', { task: 'Implement this change' }), { stopReason: 'toolUse' }),
-    ctx => { assert.match(JSON.stringify(ctx), /Codex child result/); return fauxAssistantMessage('Friday 已核对任务结果。'); },
+    fauxAssistantMessage(fauxToolCall('delegate_pi', { task: 'Implement this change' }), { stopReason: 'toolUse' }),
+    ctx => { assert.match(JSON.stringify(ctx), /Pi child result/); return fauxAssistantMessage('Friday 已核对任务结果。'); },
   ]);
   const engine = await new Engine(directory, executor, options).open();
   try {
@@ -280,8 +278,8 @@ test('Friday delegates to an independent task and reports its result through its
     const main = state.tasks.find(t => t.id === id)!; const child = state.tasks.find(t => t.parentId === id)!;
     assert.equal(main.agent, 'friday'); assert.ok(main.conversationId); assert.equal(main.threadId, null);
     assert.equal(main.result, 'Friday 已核对任务结果。');
-    assert.equal(child.agent, 'codex'); assert.equal(child.threadId, 'child-thread'); assert.equal(child.status, 'completed');
-    assert.equal(child.result, 'Codex child result'); assert.equal(child.conversationId, undefined); assert.equal(calls, 1);
+    assert.equal(child.agent, 'pi'); assert.equal(child.threadId, 'child-thread'); assert.equal(child.status, 'completed');
+    assert.equal(child.result, 'Pi child result'); assert.equal(child.conversationId, undefined); assert.equal(calls, 1);
   } finally { await engine.close(); await rm(directory, { recursive: true, force: true }); }
 });
 

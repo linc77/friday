@@ -16,7 +16,6 @@ struct MarkdownImageView: View {
     var loaded: (MarkdownLoadedImage?) -> Void = { _ in }
     @Environment(\.markdownMediaContext) private var context
     @Environment(\.markdownExpandImage) private var expandImage
-    @Environment(\.taskFileOpen) private var fileOpen
     @State private var rendered: MarkdownLoadedImage?
     @State private var failed = false
     @State private var retry = 0
@@ -26,9 +25,7 @@ struct MarkdownImageView: View {
     private struct LoadID: Hashable { let source: MarkdownMediaSource; let scope: String; let retry: Int }
     private var source: MarkdownMediaSource { .classify(image.source, workspacePath: workspacePath) }
     private var actions: TaskMediaActionSource? {
-        guard var value = TaskMediaActionSource.image(image, workspace: workspacePath, context: context) else { return nil }
-        if let root = context?.workspaceRoot, let fileOpen, root == fileOpen.root, let path = value.reference.text(for: .copyRelativePath) { value.openFile = { fileOpen.open(TaskFileLocation(path: path)) } }
-        return value
+        TaskMediaActionSource.image(image, workspace: workspacePath, context: context)
     }
     private var loadID: LoadID { LoadID(source: source, scope: (context?.id ?? "") + ":" + (context?.revision ?? ""), retry: retry + refresh) }
 

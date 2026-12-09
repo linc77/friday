@@ -21,7 +21,6 @@ const output = (command, args) => execFileSync(command, args, { encoding: 'utf8'
 if (process.platform !== 'darwin' || process.arch !== config.architecture) throw new Error('This release targets Apple Silicon macOS.');
 if (standalone && !config.publicKey) throw new Error('Configure the Sparkle public key in release/macos.json first.');
 run('node', ['scripts/build-markdown-assets.mjs', '--check']);
-run('node', ['scripts/build-browser-annotation-assets.mjs', '--check']);
 const swiftBuildArguments = macSwiftBuildArguments('apps/apple', configuration);
 run('swift', swiftBuildArguments);
 const bin = output('swift', [...swiftBuildArguments, '--show-bin-path']);
