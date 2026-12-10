@@ -145,7 +145,9 @@ struct WebSearchSettingsView: View {
             apply(value)
             error = nil
         } catch {
-            if identity == store.connectionIdentity { self.error = error.localizedDescription }
+            if identity == store.connectionIdentity, !Task.isCancelled, !Connection.isCancellation(error) {
+                self.error = error.localizedDescription
+            }
         }
     }
 }

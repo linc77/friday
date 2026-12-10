@@ -148,7 +148,7 @@ struct PiSettingsView: View {
             apply(value)
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            if !Task.isCancelled && !Connection.isCancellation(error) { self.error = error.localizedDescription }
         }
     }
 

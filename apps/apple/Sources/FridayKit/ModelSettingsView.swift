@@ -151,7 +151,7 @@ struct ModelSettingsView: View {
                 models = value.models; search = ""
                 if !models.contains(where: { $0.id == selectedModel }) { selectedModel = models.first?.id ?? "" }
                 notice = "已获取模型列表，选择模型后验证并保存。"
-            } catch { if identity == store.connectionIdentity { self.error = error.localizedDescription } }
+            } catch { if identity == store.connectionIdentity, !Task.isCancelled, !Connection.isCancellation(error) { self.error = error.localizedDescription } }
         }
     }
     private func save() {
@@ -163,7 +163,7 @@ struct ModelSettingsView: View {
                 let value = try await store.connection.decode(ModelConnectionState.self, "/api/model/settings", method: "PUT", body: body, timeout: 45)
                 guard identity == store.connectionIdentity else { return }
                 apply(value); notice = "模型连接已保存。"
-            } catch { if identity == store.connectionIdentity { self.error = error.localizedDescription } }
+            } catch { if identity == store.connectionIdentity, !Task.isCancelled, !Connection.isCancellation(error) { self.error = error.localizedDescription } }
         }
     }
     private func removeKey() {
@@ -175,7 +175,7 @@ struct ModelSettingsView: View {
                 _ = try await store.connection.data("/api/model/key", method: "DELETE")
                 guard identity == store.connectionIdentity else { return }
                 await refresh()
-            } catch { if identity == store.connectionIdentity { self.error = error.localizedDescription } }
+            } catch { if identity == store.connectionIdentity, !Task.isCancelled, !Connection.isCancellation(error) { self.error = error.localizedDescription } }
         }
     }
     private func refresh() async {
@@ -184,6 +184,6 @@ struct ModelSettingsView: View {
             let value = try await store.connection.decode(ModelConnectionState.self, "/api/model")
             guard identity == store.connectionIdentity, !Task.isCancelled else { return }
             apply(value); error = nil
-        } catch { if identity == store.connectionIdentity { self.error = error.localizedDescription } }
+        } catch { if identity == store.connectionIdentity, !Task.isCancelled, !Connection.isCancellation(error) { self.error = error.localizedDescription } }
     }
 }

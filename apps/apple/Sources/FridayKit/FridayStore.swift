@@ -30,6 +30,8 @@ final class FridayStore {
 
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var streamIdentity: String?
+    @ObservationIgnored private var streamGeneration = 0
+    @ObservationIgnored private var streamConnecting = false
     @ObservationIgnored private var cachedETag: String?
     @ObservationIgnored private var cacheSaveTask: Task<Void, Never>?
     @ObservationIgnored private var noteSyncTask: Task<Void, Never>?
@@ -127,6 +129,7 @@ final class FridayStore {
         }
         #endif
         if needsConnect || !connected {
+            if !needsConnect && streamConnecting { return }
             await connect(force: !connected && !needsConnect)
             return
         }
@@ -256,6 +259,9 @@ final class FridayStore {
     func connect(force: Bool = false) async {
         guard force || streamTask == nil || streamTask?.isCancelled == true || streamIdentity != connectionIdentity else { return }
         streamTask?.cancel()
+        streamGeneration &+= 1
+        let generation = streamGeneration
+        streamConnecting = true
         connected = false
         noteRetryTask?.cancel(); noteRetryTask = nil; noteRetryAttempt = 0
         if streamIdentity != connectionIdentity {
@@ -279,17 +285,21 @@ final class FridayStore {
             cachedETag = cached.etag
         }
         streamTask = Task {
-            while !Task.isCancelled {
+            defer { if generation == streamGeneration { streamConnecting = false } }
+            while !Task.isCancelled && generation == streamGeneration {
                 #if os(macOS)
                 if connection.token.isEmpty {
                     let fresh = Connection()
                     if fresh.server == connection.server { connection.token = fresh.token }
                 }
                 #endif
+                var retryDelay: Duration = .seconds(3)
+                streamConnecting = true
                 do {
                     let identity = connectionIdentity
                     try await fetchState(identity: identity)
-                    if Task.isCancelled || connectionIdentity != identity { return }
+                    if Task.isCancelled || generation != streamGeneration || connectionIdentity != identity { return }
+                    streamConnecting = false
                     connected = true
                     error = nil
                     #if os(iOS)
@@ -297,18 +307,19 @@ final class FridayStore {
                     #endif
                     noteRetryAttempt = 0
                     await flushOutbox()
-                    guard connectionIdentity == identity else { return }
+                    guard !Task.isCancelled, generation == streamGeneration, connectionIdentity == identity else { return }
                     var request = try connection.request("/api/events?incremental=1&since=\(revision)")
                     request.timeoutInterval = 60
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    guard !Task.isCancelled, generation == streamGeneration, connectionIdentity == identity else { return }
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                         throw ConnectionError.message("连接授权已失效，请重新配对")
                     }
                     var eventName = ""
                     let decoder = JSONDecoder()
                     for try await line in bytes.sseLines {
-                        if Task.isCancelled || connectionIdentity != identity { return }
+                        if Task.isCancelled || generation != streamGeneration || connectionIdentity != identity { return }
                         if line.hasPrefix("event:") {
                             eventName = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
                         } else if line.hasPrefix("data:") {
@@ -323,13 +334,20 @@ final class FridayStore {
                             }
                         }
                     }
+                    if Task.isCancelled || generation != streamGeneration || connectionIdentity != identity { return }
                     connected = false
                 } catch {
-                    if Task.isCancelled { return }
+                    if Task.isCancelled || generation != streamGeneration { return }
+                    streamConnecting = false
                     connected = false
-                    self.error = error.localizedDescription
+                    if Connection.isCancellation(error) {
+                        retryDelay = .milliseconds(500)
+                    } else {
+                        self.error = error.localizedDescription
+                    }
                 }
-                try? await Task.sleep(for: .seconds(3))
+                if Task.isCancelled || generation != streamGeneration { return }
+                try? await Task.sleep(for: retryDelay)
             }
         }
     }
@@ -338,8 +356,9 @@ final class FridayStore {
         let identity = connectionIdentity
         do {
             try await fetchState(identity: identity)
-            if connectionIdentity == identity { error = nil }
+            if !Task.isCancelled && connectionIdentity == identity { error = nil }
         } catch {
+            if Task.isCancelled || Connection.isCancellation(error) { return }
             if connectionIdentity == identity { self.error = error.localizedDescription }
         }
     }
@@ -414,7 +433,9 @@ final class FridayStore {
             noteSyncErrors.retain(pending)
             return true
         } catch {
-            self.error = error.localizedDescription
+            if !Task.isCancelled && !Connection.isCancellation(error) {
+                self.error = error.localizedDescription
+            }
             return false
         }
     }
@@ -533,7 +554,9 @@ final class FridayStore {
             await refresh()
             return true
         } catch {
-            self.error = error.localizedDescription
+            if !Task.isCancelled && !Connection.isCancellation(error) {
+                self.error = error.localizedDescription
+            }
             return false
         }
     }
