@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
 <title>Friday Personal Preview</title><link>https://github.com/linc77/friday</link><description>Friday macOS updates</description><language>zh-CN</language>
-<item><title>Friday 0.1.0-beta.18</title><pubDate>Wed, 09 Dec 2026 14:23:40 GMT</pubDate>
+<item><title>Friday 0.1.0-beta.19</title><pubDate>Thu, 10 Dec 2026 13:07:02 GMT</pubDate>
 <description><![CDATA[<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <style>
 body { font: 14px/1.7 -apple-system, BlinkMacSystemFont, sans-serif; margin: 20px 24px; color: #303038; }
@@ -11,7 +11,14 @@ span { font-weight: normal; opacity: .55; margin-left: 6px; } ul { padding-left:
 .notice { font-size: 12px; opacity: .65; margin-top: 28px; }
 .sparkle-installed-version, .sparkle-installed-version ~ .release { display: none; }
 @media (prefers-color-scheme: dark) { body { color: #e7e7eb; } .release + .release { border-color: #3b3b42; } }
-</style></head><body><section class="release" data-sparkle-version="18">
+</style></head><body><section class="release" data-sparkle-version="19">
+<h2>v0.1.0-beta.19</h2>
+<h3>新功能 <span>2</span></h3>
+<ul><li>为 Friday 主会话新增基于 Tavily 的联网搜索与网页正文读取能力（`web_search` 与 `web_extract`），遇到最新资讯、活动或实时事实时自动联网检索并附带来源链接。</li><li>在「设置 → Providers → Friday → 网页搜索」中新增 Tavily 配置入口，支持启用开关、密钥连通性验证、留空沿用与一键移除；API Key 仅以 `0600` 权限保存在主机上，配对设备共用而不接触明文密钥。</li></ul>
+<h3>修复 <span>2</span></h3>
+<ul><li>修复窗口激活、启动握手或页面切换取消在途请求时，全局横幅与设置页误报并滞留 `cancelled` 错误提示的问题。</li><li>为 SSE 长连接同步增加代次隔离与初次握手防重入，避免旧连接退出时覆盖新连接的在线状态。</li></ul>
+</section>
+<section class="release" data-sparkle-version="18">
 <h2>v0.1.0-beta.18</h2>
 <h3>改进 <span>4</span></h3>
 <ul><li>对话入口收敛为唯一的 Friday 主会话，移除多对话列表、新对话窗口与置顶/删除管理，打开即直接对话；旧多对话自动保留最新一条，笔记交办与每日健康分享统一汇入主时间线。</li><li>macOS 主侧栏精简为「对话 / 笔记 / 设置」三项，与 iOS 保持一致；Workspace 与记忆统一收进设置的 Friday 分组。</li><li>主对话新增「新话题」按钮与轻量的 Workspace 切换入口：点击「新话题」会在时间线插入分割线并重置模型上下文，不丢失上方聊天记录；关闭健康模型分析授权时自动隔离旧健康上下文，不再锁死主对话。</li><li>本地 Pi 任务委派改为后台异步执行，顶部提供可展开的后台进度条，执行期间主输入框照常可聊，完成后由 Friday 自动在主对话汇报结果。</li></ul>
@@ -131,7 +138,7 @@ span { font-weight: normal; opacity: .55; margin-left: 6px; } ul { padding-left:
 <h3>更新 <span>5</span></h3>
 <ul><li>原生 SwiftUI 客户端、Node 24.21.0、Pi Durable 常驻服务和生产依赖一起打包，无需准备开发环境。</li><li>通过 macOS 登录项管理后台服务，关闭窗口后任务仍由服务处理。</li><li>菜单「Friday → 检查更新」使用 Sparkle 验证并安装后续版本。</li><li>更新前检查活动任务、阻止新写入、停止服务并备份数据库；任务尚未完成时暂缓安装。</li><li>保留现有数据目录、主机凭据、记忆和设备配对信息。</li></ul>
 </section><p class="notice">个人测试版，尚未经过 Developer ID 签名和 Apple 公证。更新前请完成或停止正在执行的任务。</p></body></html>]]></description>
-<sparkle:version>18</sparkle:version><sparkle:shortVersionString>0.1.0-beta.18</sparkle:shortVersionString>
+<sparkle:version>19</sparkle:version><sparkle:shortVersionString>0.1.0-beta.19</sparkle:shortVersionString>
 <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-<enclosure url="https://github.com/linc77/friday/releases/download/v0.1.0-beta.18/Friday-0.1.0-beta.18-macOS-arm64.zip" sparkle:edSignature="EWJjkn2sWPsHdtjdnBmXgJ7gROeF25VmyvRrF+ucKbv10E/M9d1a8OFWIRW/RGgisQwakPJsPLDHZrhG196GBw==" length="98221389" type="application/octet-stream"/>
+<enclosure url="https://github.com/linc77/friday/releases/download/v0.1.0-beta.19/Friday-0.1.0-beta.19-macOS-arm64.zip" sparkle:edSignature="975FZDbF8QQ7LDVFoW64jhcXZN01zVfGW02ZE9VtCc24Osr2i4DsrbhekLi3yxvhgBPiOgswBF6OhcZLyv+DCw==" length="98264429" type="application/octet-stream"/>
 </item></channel></rss>
