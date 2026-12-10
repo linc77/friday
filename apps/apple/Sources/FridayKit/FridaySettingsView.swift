@@ -24,7 +24,7 @@ enum FridaySettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "通用 Friday Workspace 默认 工作目录 文件 路径 语言 中文 英文 General Language"
         case .appearance: "外观 主题 系统 浅色 深色 字体 字号 正文 代码 布局 配色 高亮 Appearance Theme"
-        case .providers: "Providers 模型服务 供应商 Base URL API 密钥 Friday DeepSeek Pi 编码 模型 推理"
+        case .providers: "Providers 模型服务 供应商 Base URL API 密钥 Friday DeepSeek Pi 编码 模型 推理 网页搜索 联网 搜索 Tavily Web Search"
         case .health: "健康 主动 分享 睡眠 步数 心率 推送 通知 APNs Health Proactive Notifications"
         case .devices: "设备管理 iPhone Mac 主机 连接 配对码 访问 撤销 重新连接 Devices Connection"
         }

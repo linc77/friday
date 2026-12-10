@@ -391,7 +391,12 @@ struct ConversationDetailView: View {
         switch activity.phase {
         case "thinking": return "思考中…"
         case "responding": return "回复中…"
-        case "tools": return activity.tool.map { "正在调用 \($0)…" } ?? "正在执行工具…"
+        case "tools":
+            switch activity.tool {
+            case "web_search": return "正在联网搜索…"
+            case "web_extract": return "正在读取网页…"
+            default: return activity.tool.map { "正在调用 \($0)…" } ?? "正在执行工具…"
+            }
         case "preparingTool": return "准备调用工具…"
         case "compacting": return "整理上下文…"
         case "retrying": return "重试中…"

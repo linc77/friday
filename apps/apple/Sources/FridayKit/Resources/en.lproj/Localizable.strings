@@ -2681,3 +2681,23 @@
 "同步状态" = "Sync status";
 "已同步" = "Synced";
 "尚未保存" = "Not saved yet";
+
+"网页搜索" = "Web search";
+"搜索引擎" = "Search engine";
+"通过 Tavily 实时搜索互联网信息、新闻与活动，并读取网页正文。" = "Search the web in real time for news, events, and page content via Tavily.";
+"启用网页搜索" = "Enable web search";
+"开启后，Friday 遇到需要实时信息的提问时会自动联网搜索。" = "When enabled, Friday searches the web automatically for up-to-date information.";
+"Tavily API Key" = "Tavily API Key";
+"密钥仅保存在主机上。留空可沿用已保存密钥。" = "The key is stored only on your host. Leave blank to reuse the saved key.";
+"输入 Tavily API Key" = "Enter Tavily API Key";
+"保存网页搜索" = "Save web search";
+"填写新密钥或开启搜索时会先验证 Tavily 连通性。" = "Verifies Tavily connectivity before enabling or saving a new key.";
+"移除搜索密钥" = "Remove search key";
+"清除主机保存的 Tavily API Key 并关闭网页搜索。" = "Clears the saved Tavily API Key on the host and disables web search.";
+"请在主机上配置网页搜索，所有已连接设备会共用。" = "Configure web search on your host. All connected devices share it.";
+"正在验证网页搜索…" = "Verifying web search…";
+"网页搜索已启用。" = "Web search enabled.";
+"网页搜索配置已保存。" = "Web search settings saved.";
+"Tavily API Key 已移除。" = "Tavily API Key removed.";
+"正在联网搜索…" = "Searching the web…";
+"正在读取网页…" = "Reading web page…";

@@ -69,6 +69,7 @@ struct ModelSettingsView: View {
             if busy { Text(friday: "正在连接供应商…").font(.caption).foregroundStyle(.secondary) }
             if let notice { Text(fridayString: notice).font(.caption).foregroundStyle(.secondary) }
             if let error { Text(fridayString: error).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
+            WebSearchSettingsView(store: store)
         }
         .task(id: store.connected) { if store.connected { await refresh() } }
         .onDisappear { apiKey = "" }

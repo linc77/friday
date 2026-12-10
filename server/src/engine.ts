@@ -37,6 +37,7 @@ import { openFridayStorage } from './durable-image-storage.js';
 import { PersonalWorkspace } from './personal-workspace.js';
 import { PiConnection } from './pi-provider.js';
 import { PiExecutor } from './pi.js';
+import { WebSearchConnection } from './web-search.js';
 
 type TaskInput = {
   id: string;
@@ -89,6 +90,7 @@ export class Engine extends EventEmitter {
   readonly proactive: Proactive;
   readonly modelConnection: ModelConnection;
   readonly piConnection: PiConnection;
+  readonly webSearch: WebSearchConnection;
   readonly executor: Executor;
   readonly assistant: FridayAssistant;
   readonly personalWorkspace: PersonalWorkspace;
@@ -98,13 +100,14 @@ export class Engine extends EventEmitter {
     readonly directory: string,
     executor?: Executor,
     readonly agentOptions?: { models: Models; model: ModelRef },
-    personalOptions?: { push?: PushSender; now?: () => number; pollMs?: number },
+    personalOptions?: { push?: PushSender; now?: () => number; pollMs?: number; webSearchFetch?: typeof fetch },
   ) {
     super();
     this.personalClock = personalOptions?.now;
     this.personalWorkspace = new PersonalWorkspace(this);
     this.modelConnection = new ModelConnection(directory);
     this.piConnection = new PiConnection(directory);
+    this.webSearch = new WebSearchConnection(directory, personalOptions?.webSearchFetch);
     this.executor = executor ?? new PiExecutor(this.piConnection);
     this.assistant = new FridayAssistant(this);
     this.proactive = new Proactive(this, personalOptions);
@@ -279,6 +282,7 @@ export class Engine extends EventEmitter {
 
     try {
       await this.modelConnection.open();
+      await this.webSearch.open();
       const registry = createRegistry();
       registry.install(defineExtension({
         name: 'friday',
@@ -333,6 +337,8 @@ export class Engine extends EventEmitter {
     await this.watch?.stop().catch(() => {});
     await this.executor.close?.().catch(() => {});
     await this.piConnection.close().catch(() => {});
+    await this.webSearch.close().catch(() => {});
+    await this.modelConnection.close().catch(() => {});
     await this.harness?.close(context).catch(() => {});
     await this.imageStorage?.close(context).catch(() => {});
     try { this.lease?.close(); } catch { /* Already closed. */ }

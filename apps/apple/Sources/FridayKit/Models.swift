@@ -224,6 +224,13 @@ struct ModelConnectionState: Decodable {
     var models: [APIModel]? = nil
 }
 
+struct WebSearchStatus: Decodable, Equatable {
+    let provider: String
+    let enabled: Bool
+    let configured: Bool
+    let connected: Bool
+}
+
 struct PiEnvEntry: Codable, Equatable, Identifiable {
     var id: String { name }
     var name: String

@@ -216,6 +216,17 @@ export function createAPI(engine: Engine, auth: Auth, agents = discoverAgents) {
   app.post('/api/model/models', async c => c.json(await engine.modelConnection.discover(await c.req.json())));
   app.put('/api/model/settings', async c => c.json(await engine.modelConnection.save(await c.req.json())));
 
+  // Friday web search (Tavily)
+  app.get('/api/web-search', async c => c.json(await engine.webSearch.status()));
+  app.put('/api/web-search', async c => {
+    if (c.get('device') !== 'owner') return c.json({ error: '请在主机的 Providers 中配置网页搜索' }, 403);
+    return c.json(await engine.webSearch.save(await c.req.json()));
+  });
+  app.delete('/api/web-search/key', async c => {
+    if (c.get('device') !== 'owner') return c.json({ error: '请在主机的 Providers 中移除网页搜索密钥' }, 403);
+    return c.json(await engine.webSearch.clearKey());
+  });
+
   // Pi local agent
   app.get('/api/agents/pi', async c => c.json(await engine.piConnection.status(c.get('device') === 'owner')));
   app.put('/api/agents/pi/settings', async c => {
