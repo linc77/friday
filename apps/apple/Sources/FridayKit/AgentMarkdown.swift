@@ -33,6 +33,7 @@ struct AgentMarkdown: View {
     var bodyLineSpacing: CGFloat? = nil
     var bodyParagraphSpacing: CGFloat? = nil
     var bodyListItemSpacing: CGFloat? = nil
+    var fitContentWidth = false
     @State private var parsed: [MarkdownBlock]? = nil
     @State private var parsedSource: String? = nil
     @State private var scope = UUID()
@@ -47,14 +48,14 @@ struct AgentMarkdown: View {
 
     var body: some View {
         Group {
-            if let parsed { MarkdownBlockGroup(blocks: parsed, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, isStreaming: isStreaming || parsedSource != text) }
-            else { Text(verbatim: text) }
+            if let parsed { MarkdownBlockGroup(blocks: parsed, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, isStreaming: isStreaming || parsedSource != text, fitContentWidth: fitContentWidth) }
+            else { Text(verbatim: text).fixedSize(horizontal: false, vertical: true) }
         }
         .font(bodyFont ?? (compact ? reading.compactFont : reading.bodyFont))
         .foregroundStyle(FridayTheme.foreground)
         .tint(FridayTheme.link)
         .lineSpacing(bodyLineSpacing ?? reading.lineSpacing)
-        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+        .frame(maxWidth: fitContentWidth ? nil : .infinity, alignment: .leading).textSelection(.enabled)
         .environment(\.markdownNavigation, navigation)
         .environment(\.markdownParagraphSpacing, bodyParagraphSpacing)
         .environment(\.markdownListItemSpacing, bodyListItemSpacing)
@@ -112,26 +113,28 @@ struct AgentMarkdown: View {
 
 private struct MarkdownBlockGroup: View {
     let blocks: [MarkdownBlock]; let compact: Bool; let canOpenLocalFiles: Bool; let workspacePath: String?; let isStreaming: Bool
+    var fitContentWidth = false
     @Environment(\.markdownParagraphSpacing) private var paragraphSpacing
     var body: some View {
         VStack(alignment: .leading, spacing: paragraphSpacing ?? (compact ? 10 : 16)) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                MarkdownBlockView(block: block, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, isStreaming: isStreaming)
+                MarkdownBlockView(block: block, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, isStreaming: isStreaming, fitContentWidth: fitContentWidth)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(maxWidth: fitContentWidth ? nil : .infinity, alignment: .leading)
     }
 }
 
 private struct MarkdownBlockView: View {
     @ReadingPreferences private var reading: ReadingStyle
     let block: MarkdownBlock; let compact: Bool; let canOpenLocalFiles: Bool; let workspacePath: String?; let isStreaming: Bool
+    var fitContentWidth = false
     @Environment(\.markdownTaskToggle) private var taskToggle
     @Environment(\.markdownListItemSpacing) private var listItemSpacing
     private func inline(_ value: MarkdownInline, headingLevel: Int? = nil) -> MarkdownInlineView {
-        MarkdownInlineView(value: value, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, headingLevel: headingLevel)
+        MarkdownInlineView(value: value, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, headingLevel: headingLevel, fitContentWidth: fitContentWidth)
     }
     private func nested(_ blocks: [MarkdownBlock]) -> AnyView {
-        AnyView(MarkdownBlockGroup(blocks: blocks, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, isStreaming: isStreaming))
+        AnyView(MarkdownBlockGroup(blocks: blocks, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, isStreaming: isStreaming, fitContentWidth: fitContentWidth))
     }
     var body: some View {
         switch block {
@@ -202,6 +205,7 @@ private struct MarkdownInlineView: View {
     let value: MarkdownInline; let compact: Bool; let canOpenLocalFiles: Bool; let workspacePath: String?
     var headingLevel: Int? = nil
     var maximumLines: Int? = nil
+    var fitContentWidth = false
     @Environment(\.markdownNavigation) private var navigation
     private enum Part { case text([MarkdownRun]), image(MarkdownImage) }
     private var parts: [Part] {
@@ -220,7 +224,10 @@ private struct MarkdownInlineView: View {
             ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                 switch part {
                 case .text(let runs):
-                    Text(attributed(runs)).lineLimit(maximumLines).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(attributed(runs))
+                        .lineLimit(maximumLines)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: fitContentWidth ? nil : .infinity, alignment: .leading)
                 case .image(let image):
                     if MarkdownMediaKind.video(image.source) { MarkdownVideoView(image: image, workspacePath: workspacePath) }
                     else { MarkdownImageView(image: image, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath) }
@@ -261,50 +268,25 @@ private struct MarkdownInlineView: View {
 
 private struct MarkdownTableView: View {
     let table: MarkdownTable; let compact: Bool; let canOpenLocalFiles: Bool; let workspacePath: String?
-    @State private var expanded = true
-    @State private var copied = false
-    @State private var copyID = UUID()
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            ScrollView(.horizontal) {
-                Grid(alignment: .topLeading, horizontalSpacing: 24, verticalSpacing: 12) {
-                    GridRow { ForEach(table.headers.indices, id: \.self) { cell(table.headers[$0], column: $0).fontWeight(table.headerIsStyled ? .semibold : .regular) } }
-                    Divider().gridCellColumns(max(1, table.headers.count))
-                    ForEach(table.rows.indices, id: \.self) { row in
-                        GridRow { ForEach(table.headers.indices, id: \.self) { column in
-                            cell(column < table.rows[row].count ? table.rows[row][column] : .text(""), column: column)
-                        } }
-                    }
-                }.padding(14)
-            }.background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
-            HStack(spacing: 12) {
-                Button { expanded.toggle() } label: { FridaySymbolImage(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") }
-                    .buttonStyle(FridaySymbolButtonStyle()).help(Text(friday: expanded ? "收起表格单元格" : "展开表格单元格"))
-                    .accessibilityLabel(Text(friday: expanded ? "收起表格单元格" : "展开表格单元格"))
-                    .accessibilityValue(Text(friday: expanded ? "已展开" : "已收起"))
-                Spacer()
-                Menu {
-                    Button(friday: "复制为 Markdown") { copy(table.markdown) }
-                    Button(friday: "复制为 CSV") { copy(table.csv) }
-                } label: { FridaySymbolImage(systemName: copied ? "checkmark" : "doc.on.doc") }
-                    #if os(macOS)
-                    .menuStyle(.borderlessButton).fixedSize()
-                    #endif
-                    .fridayInteractiveCursor().help(Text(friday: copied ? "已复制" : "复制表格"))
-                    .accessibilityLabel(Text(friday: copied ? "已复制" : "复制表格"))
-            }.font(.caption).foregroundStyle(FridayTheme.secondaryText)
-        }.task(id: copyID) {
-            guard copied else { return }; try? await Task.sleep(for: .milliseconds(1200))
-            if !Task.isCancelled { copied = false }
-        }
+        ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 24, verticalSpacing: 12) {
+                GridRow { ForEach(table.headers.indices, id: \.self) { cell(table.headers[$0], column: $0).fontWeight(table.headerIsStyled ? .semibold : .regular) } }
+                Divider().gridCellColumns(max(1, table.headers.count))
+                ForEach(table.rows.indices, id: \.self) { row in
+                    GridRow { ForEach(table.headers.indices, id: \.self) { column in
+                        cell(column < table.rows[row].count ? table.rows[row][column] : .text(""), column: column)
+                    } }
+                }
+            }.padding(14)
+        }.background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
     }
     private func cell(_ value: MarkdownInline, column: Int) -> some View {
         let alignment = column < table.alignments.count ? table.alignments[column] : .left
-        return MarkdownInlineView(value: value, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, maximumLines: expanded ? nil : 1)
-            .lineLimit(expanded ? nil : 1).frame(minWidth: 70, maxWidth: 320, alignment: alignment == .right ? .trailing : alignment == .center ? .center : .leading)
+        return MarkdownInlineView(value: value, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, maximumLines: nil)
+            .lineLimit(nil).frame(minWidth: 70, maxWidth: 320, alignment: alignment == .right ? .trailing : alignment == .center ? .center : .leading)
             .gridColumnAlignment(alignment == .right ? .trailing : alignment == .center ? .center : .leading)
     }
-    private func copy(_ value: String) { copyAgentText(value); copied = true; copyID = UUID() }
 }
 
 struct AgentCodeBlock: View {

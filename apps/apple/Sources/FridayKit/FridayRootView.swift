@@ -426,6 +426,8 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, Connecti
                         }
                     }
                 }
+                .scrollContentBackground(.hidden)
+                .background { FridayChatBackgroundView(fallback: Color(uiColor: .systemGroupedBackground)).ignoresSafeArea() }
                 .fridayMobileHomeNavigation(hasComposer: false)
                 .navigationTitle(Text(friday: "我的 Friday"))
             }

@@ -23,6 +23,7 @@ enum FridayLanguage: String, CaseIterable, Identifiable {
 
 enum FridayPreferenceKeys {
     static let appearance = "friday.appearance"
+    static let chatBackground = "friday.chat.background"
     static let avatarBodyColor = "friday.avatar.bodyColor"
     static let avatarEyeColor = "friday.avatar.eyeColor"
     static let avatarBowTieColor = "friday.avatar.bowTieColor"
