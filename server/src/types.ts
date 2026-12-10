@@ -25,12 +25,14 @@ export type Approval = {
 
 export type AssistantTool = { id: string; name: string; status: 'preparing' | 'pending' | 'running' | 'completed' | 'failed' | 'interrupted'; output?: string };
 export type AssistantActivity = { phase: 'preparing' | 'thinking' | 'responding' | 'preparingTool' | 'tools' | 'retrying' | 'compacting'; round: number; tool?: string };
+export type ChatSource = { title: string; url: string; host: string; favicon?: string };
 export type ChatMessage = {
   id: string;
   role: 'user' | 'assistant' | 'divider';
   text: string;
   thinking?: string;
   tools?: AssistantTool[];
+  sources?: ChatSource[];
   streaming?: boolean;
   at?: string;
   images?: IdeaImage[];

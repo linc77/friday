@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { WebSearchConnection } from '../src/web-search.js';
+import { assistantTranscript } from '../src/assistant-transcript.js';
 import { Engine } from '../src/engine.js';
 import { Auth } from '../src/auth.js';
 import { createAPI } from '../src/api.js';
@@ -45,6 +46,7 @@ test('WebSearchConnection validates, persists with 0600 mode, reuses key, toggle
             title: 'AI创业秘聊局08期',
             url: 'https://events.example/personal-agent',
             content: '12月4日在南山区举办 Personal Agent 分享活动。',
+            favicon: 'https://events.example/favicon.ico',
             published_date: '2026-12-01',
             score: 0.9876,
           },
@@ -89,8 +91,10 @@ test('WebSearchConnection validates, persists with 0600 mode, reuses key, toggle
 
     // Search with images and extract.
     const found = await search.search({ query: '深圳 Personal Agent 活动', topic: 'news', timeRange: 'month', maxResults: 5, includeImages: true });
+    assert.equal(requests.at(-1)?.body.include_favicon, true);
     assert.equal(found.results.length, 1);
     assert.equal(found.results[0]!.title, 'AI创业秘聊局08期');
+    assert.equal(found.results[0]!.favicon, 'https://events.example/favicon.ico');
     assert.equal(found.results[0]!.score, 0.988);
     assert.equal(found.images?.length, 1);
     assert.equal(found.images?.[0]!.url, 'https://cdn.example/poster.jpg');
@@ -151,24 +155,29 @@ test('API enforces owner-only writes and FridayAssistant runs web_search and web
     if (url.endsWith('/search')) {
       return Response.json({
         answer: '找到 12 月 4 日深圳南山活动。',
-        results: [{ title: 'AI创业秘聊局08期', url: 'https://events.example/08', content: '深圳南山 Personal Agent 活动' }],
+        results: [{ title: 'AI创业秘聊局08期', url: 'https://www.events.example/08', content: '深圳南山 Personal Agent 活动', favicon: 'https://www.events.example/icon.png' }],
       });
     }
     return Response.json({
-      results: [{ url: 'https://events.example/08', raw_content: '活动地点：深圳南山区，主题：Personal Agent 产品边界' }],
+      results: [{ url: 'https://www.events.example/08', raw_content: '活动地点：深圳南山区，主题：Personal Agent 产品边界' }],
       failed_results: [],
     });
   };
 
   faux.setResponses([
-    fauxAssistantMessage(fauxToolCall('web_search', { query: '深圳 Personal Agent 活动', includeImages: false }), { stopReason: 'toolUse' }),
     ctx => {
-      assert.ok(JSON.stringify(ctx).includes('https://events.example/08'));
-      return fauxAssistantMessage(fauxToolCall('web_extract', { urls: ['https://events.example/08'] }), { stopReason: 'toolUse' });
+      const prompt = JSON.stringify(ctx);
+      assert.ok(prompt.includes('【实时联网搜索：已开启】'));
+      assert.ok(!prompt.includes('【实时联网搜索：未开启】'));
+      return fauxAssistantMessage(fauxToolCall('web_search', { query: '深圳 Personal Agent 活动', includeImages: false }), { stopReason: 'toolUse' });
+    },
+    ctx => {
+      assert.ok(JSON.stringify(ctx).includes('https://www.events.example/08'));
+      return fauxAssistantMessage(fauxToolCall('web_extract', { urls: ['https://www.events.example/08'] }), { stopReason: 'toolUse' });
     },
     ctx => {
       assert.ok(JSON.stringify(ctx).includes('Personal Agent 产品边界'));
-      return fauxAssistantMessage('深圳近期有「AI创业秘聊局08期」，[查看活动页](https://events.example/08)。');
+      return fauxAssistantMessage('深圳近期有「AI创业秘聊局08期」，地点在南山区。');
     },
   ]);
 
@@ -224,10 +233,57 @@ test('API enforces owner-only writes and FridayAssistant runs web_search and web
 
     const state = await until(engine, s => s.tasks[0]?.status === 'completed');
     assert.match(state.tasks[0]!.result, /AI创业秘聊局08期/);
-    assert.match(state.tasks[0]!.result, /https:\/\/events\.example\/08/);
+    const finalMessage = state.tasks[0]!.messages?.findLast(m => m.role === 'assistant' && m.text);
+    assert.deepEqual(finalMessage?.sources, [{
+      title: 'AI创业秘聊局08期',
+      url: 'https://www.events.example/08',
+      host: 'events.example',
+      favicon: 'https://www.events.example/icon.png',
+    }]);
   } finally {
     await engine.close();
     auth.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('assistantTranscript preserves web_search sources across pi.compaction entries and hides compaction summary', () => {
+  const projected = assistantTranscript([
+    { id: 1, kind: 'pi.user', model: [{ role: 'user', content: '评价一下 Gemini neon', timestamp: 1000 }] } as any,
+    {
+      id: 2,
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'web_search', arguments: { query: 'Gemini neon' } }], timestamp: 1001 }],
+    } as any,
+    {
+      id: 3,
+      kind: 'pi.tool-result',
+      model: [{
+        role: 'toolResult',
+        toolCallId: 'c1',
+        toolName: 'web_search',
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify({ query: 'Gemini neon', results: [{ title: 'Gemini 4 Neon', url: 'https://example.com/neon', favicon: 'https://example.com/favicon.ico', content: '...' }] }) }],
+        timestamp: 1002,
+      }],
+    } as any,
+    {
+      id: 4,
+      kind: 'pi.compaction',
+      model: [{ role: 'user', content: [{ type: 'text', text: 'The conversation history before this point was compacted...' }], timestamp: 1003 }],
+    } as any,
+    {
+      id: 5,
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', content: [{ type: 'text', text: 'Gemini 4 Neon 表现很强。' }], timestamp: 1004 }],
+    } as any,
+  ]);
+  assert.equal(projected.messages.some(m => m.text.includes('compacted')), false);
+  const answer = projected.messages.findLast(m => m.role === 'assistant' && m.text);
+  assert.deepEqual(answer?.sources, [{
+    title: 'Gemini 4 Neon',
+    url: 'https://example.com/neon',
+    host: 'example.com',
+    favicon: 'https://example.com/favicon.ico',
+  }]);
 });

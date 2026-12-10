@@ -888,13 +888,18 @@ private struct MessageBubbleView: View {
             #endif
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else if !message.text.isEmpty {
-            AgentMarkdown(
-                text: message.text,
-                canOpenLocalFiles: true,
-                workspacePath: workspacePath,
-                isStreaming: message.streaming == true,
-                fitContentWidth: true
-            )
+            VStack(alignment: .leading, spacing: 8) {
+                AgentMarkdown(
+                    text: message.text,
+                    canOpenLocalFiles: true,
+                    workspacePath: workspacePath,
+                    isStreaming: message.streaming == true,
+                    fitContentWidth: true
+                )
+                if let sources = message.sources, !sources.isEmpty {
+                    ChatSourcesBadge(sources: sources, ringColor: assistantBubbleFill)
+                }
+            }
             .padding(.leading, 21)
             .padding(.trailing, 15)
             .padding(.vertical, 11)
@@ -906,6 +911,142 @@ private struct MessageBubbleView: View {
             .shadow(color: assistantBubbleShadow, radius: 6, y: 2)
             .padding(.trailing, assistantTrailingMargin)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct ChatSourcesBadge: View {
+    let sources: [ChatSource]
+    let ringColor: Color
+    @Environment(\.openURL) private var openURL
+    @State private var showSources = false
+
+    private var iconSources: [ChatSource] {
+        var seenHosts = Set<String>()
+        var unique: [ChatSource] = []
+        for source in sources {
+            let key = source.host.lowercased()
+            if seenHosts.insert(key).inserted {
+                unique.append(source)
+                if unique.count >= 5 { break }
+            }
+        }
+        return unique
+    }
+
+    var body: some View {
+        Button {
+            if sources.count == 1, let url = URL(string: sources[0].url) {
+                openURL(url)
+            } else {
+                showSources.toggle()
+            }
+        } label: {
+            HStack(spacing: -5) {
+                ForEach(iconSources) { source in
+                    SourceFaviconView(source: source, size: 17)
+                        .overlay(Circle().stroke(ringColor, lineWidth: 1.5))
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(.primary.opacity(0.05), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fridayInteractiveCursor()
+        .accessibilityLabel(sources.count == 1 ? sources[0].host : "\(sources.count) 个来源")
+        .popover(isPresented: $showSources, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(sources) { source in
+                    Button {
+                        showSources = false
+                        if let url = URL(string: source.url) {
+                            openURL(url)
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            SourceFaviconView(source: source, size: 18)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: source.title)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(FridayTheme.foreground)
+                                    .lineLimit(1)
+                                Text(verbatim: source.host)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(FridayTheme.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            FridaySymbolImage(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .fridayInteractiveCursor()
+                }
+            }
+            .padding(6)
+            .frame(minWidth: 230, maxWidth: 320)
+            .presentationCompactAdaptation(.popover)
+        }
+    }
+}
+
+private struct SourceFaviconView: View {
+    let source: ChatSource
+    let size: CGFloat
+
+    private var iconURL: URL? {
+        if let raw = source.favicon, let url = MarkdownLinkPolicy.remoteImage(raw) {
+            return url
+        }
+        return MarkdownLinkPolicy.remoteImage("https://\(source.host)/favicon.ico")
+    }
+
+    private var initial: String {
+        let trimmed = source.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.first.map { String($0).uppercased() } ?? ""
+    }
+
+    var body: some View {
+        Group {
+            if let iconURL {
+                AsyncImage(url: iconURL, transaction: Transaction(animation: nil)) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    default:
+                        fallback
+                    }
+                }
+            } else {
+                fallback
+            }
+        }
+        .frame(width: size, height: size)
+        .background(Color.primary.opacity(0.06), in: Circle())
+        .clipShape(Circle())
+    }
+
+    private var fallback: some View {
+        ZStack {
+            Circle().fill(Color.primary.opacity(0.09))
+            if !initial.isEmpty {
+                Text(verbatim: initial)
+                    .font(.system(size: size * 0.56, weight: .semibold, design: .rounded))
+                    .foregroundStyle(FridayTheme.secondaryText)
+            } else {
+                FridaySymbolImage(systemName: "globe")
+                    .font(.system(size: size * 0.55))
+                    .foregroundStyle(FridayTheme.secondaryText)
+            }
         }
     }
 }

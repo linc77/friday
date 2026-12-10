@@ -119,12 +119,22 @@ struct AssistantActivity: Codable, Equatable {
     var tool: String? = nil
 }
 
+struct ChatSource: Codable, Identifiable, Equatable {
+    let title: String
+    let url: String
+    let host: String
+    var favicon: String? = nil
+
+    var id: String { url }
+}
+
 struct ChatMessage: Codable, Identifiable, Equatable {
     let id: String
     let role: String
     let text: String
     var thinking: String? = nil
     var tools: [AssistantTool]? = nil
+    var sources: [ChatSource]? = nil
     var streaming: Bool? = nil
     var at: String? = nil
     var images: [IdeaImage]? = nil

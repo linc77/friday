@@ -33,6 +33,7 @@ export type WebSearchResultItem = {
   title: string;
   url: string;
   content: string;
+  favicon?: string;
   publishedDate?: string;
   score?: number;
 };
@@ -261,6 +262,7 @@ export class WebSearchConnection {
       max_results: maxResults,
       include_answer: includeAnswer,
       include_images: includeImages,
+      include_favicon: true,
       ...(includeImages ? { include_image_descriptions: true } : {}),
       ...(params.timeRange ? { time_range: params.timeRange } : {}),
     };
@@ -277,6 +279,7 @@ export class WebSearchConnection {
             if (!url) return null;
             const title = truncateText(item.title, 200) || url;
             const content = truncateText(item.content, 2000);
+            const favicon = typeof item.favicon === 'string' ? normalizeHttpUrl(item.favicon) ?? undefined : undefined;
             const publishedDate = typeof item.published_date === 'string' && item.published_date.trim()
               ? item.published_date.trim().slice(0, 64)
               : undefined;
@@ -287,6 +290,7 @@ export class WebSearchConnection {
               title,
               url,
               content,
+              ...(favicon ? { favicon } : {}),
               ...(publishedDate ? { publishedDate } : {}),
               ...(score !== undefined ? { score } : {}),
             };

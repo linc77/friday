@@ -57,7 +57,7 @@ extension FridayTheme {
     static var settingsMenuHover: Color { adaptive(light: 0xf4f4f5, dark: 0x27272a, midnight: 0x252731) }
     static var settingsSelectionForeground: Color { adaptive(light: 0x1a1a1e, dark: 0xfafafa, midnight: 0xfafafa) }
     static var settingsSelectionMuted: Color { adaptive(light: 0x71717a, dark: 0xa1a1aa, midnight: 0x9a9db0) }
-    static var nativeLink: FridayNativeColor { isMidnight ? nativeColor(0x7eaaeb) : nativeColor(0x3563f4) }
-    static var link: Color { isMidnight ? color(0x7eaaeb) : conversationUserBackground }
+    static var nativeLink: FridayNativeColor { isMidnight ? nativeColor(0x7eaaeb) : nativeColor(0x2563eb) }
+    static var link: Color { adaptive(light: 0x2563eb, dark: 0x60a5fa, midnight: 0x7eaaeb) }
     static var interfaceFont: Font { .system(size: 14, weight: .regular) }
 }
