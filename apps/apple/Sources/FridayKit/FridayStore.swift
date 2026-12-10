@@ -45,12 +45,30 @@ final class FridayStore {
     @ObservationIgnored private var backgroundSyncTaskID: UIBackgroundTaskIdentifier = .invalid
     #endif
 
+    static let mainConversationID = "friday-main"
+
     var conversations: [WorkItem] {
         tasks.filter { $0.agent == "friday" && $0.archivedAt == nil }
     }
 
+    var mainConversation: WorkItem? {
+        if let main = tasks.first(where: { $0.id == Self.mainConversationID }) { return main }
+        return conversations.max(by: { $0.updatedAt < $1.updatedAt })
+    }
+
     func delegatedPiTasks(for conversationID: String) -> [WorkItem] {
         tasks.filter { $0.parentId == conversationID && $0.agent == "pi" }
+    }
+
+    var mainDelegatedPiTasks: [WorkItem] {
+        let targetID = mainConversation?.id ?? Self.mainConversationID
+        return tasks.filter { $0.parentId == targetID && $0.agent == "pi" }
+    }
+
+    var activeMainCount: Int {
+        let mainActive = mainConversation?.active == true ? 1 : 0
+        let piActive = mainDelegatedPiTasks.filter(\.active).count
+        return mainActive + piActive
     }
 
     var notes: [Idea] {
@@ -530,28 +548,35 @@ final class FridayStore {
         }
     }
 
-    func createTask(prompt: String, ideaId: String? = nil, requestId: String, projectId: String? = nil, images: [IdeaImage] = []) async throws -> String {
-        let identity = connectionIdentity
-        try await uploadImages(images)
-        guard connectionIdentity == identity else { throw ConnectionError.message("主机连接已切换") }
-        var body: [String: Any] = ["prompt": prompt, "requestId": requestId, "agent": "friday"]
-        if !images.isEmpty { body["images"] = images.map { ["id": $0.id, "name": $0.name, "mediaType": $0.mediaType] } }
-        if let projectId { body["projectId"] = projectId }
-        if let ideaId { body["ideaId"] = ideaId }
-        let response = try await connection.decode(IDResponse.self, "/api/tasks", method: "POST", body: body)
-        guard connectionIdentity == identity else { throw ConnectionError.message("主机连接已切换") }
-        await refresh()
-        return response.id
-    }
-
-    func sendMessage(taskId: String, text: String, requestId: String, images: [IdeaImage] = []) async throws {
+    func sendMainMessage(text: String, requestId: String, projectId: String? = nil, ideaId: String? = nil, images: [IdeaImage] = []) async throws -> String {
         let identity = connectionIdentity
         try await uploadImages(images)
         guard connectionIdentity == identity else { throw ConnectionError.message("主机连接已切换") }
         var body: [String: Any] = ["text": text, "requestId": requestId]
         if !images.isEmpty { body["images"] = images.map { ["id": $0.id, "name": $0.name, "mediaType": $0.mediaType] } }
-        _ = try await connection.data("/api/tasks/\(taskId)/message", method: "POST", body: body)
+        if let projectId { body["projectId"] = projectId }
+        if let ideaId { body["ideaId"] = ideaId }
+        let response = try await connection.decode(IDResponse.self, "/api/session/message", method: "POST", body: body)
+        guard connectionIdentity == identity else { throw ConnectionError.message("主机连接已切换") }
         await refresh()
+        return response.id
+    }
+
+    func startNewTopic(label: String = "新话题") async -> Bool {
+        await perform("/api/session/new-topic", method: "POST", body: ["label": label])
+    }
+
+    func setMainWorkspace(_ projectId: String?) async -> Bool {
+        let body: [String: Any] = projectId.map { ["projectId": $0] } ?? ["projectId": NSNull()]
+        return await perform("/api/session/workspace", method: "PUT", body: body)
+    }
+
+    func createTask(prompt: String, ideaId: String? = nil, requestId: String, projectId: String? = nil, images: [IdeaImage] = []) async throws -> String {
+        try await sendMainMessage(text: prompt, requestId: requestId, projectId: projectId, ideaId: ideaId, images: images)
+    }
+
+    func sendMessage(taskId: String, text: String, requestId: String, images: [IdeaImage] = []) async throws {
+        _ = try await sendMainMessage(text: text, requestId: requestId, images: images)
     }
 
     func answerApproval(taskId: String, approvalId: String, decision: String, answers: [String: [String]] = [:]) async -> Bool {
@@ -577,7 +602,7 @@ final class FridayStore {
         defer { delegatingIdeas.remove(idea.id) }
         let content = [idea.title ?? "", idea.text].filter { !$0.isEmpty }.joined(separator: "\n\n")
         let prompt = content.utf16.count <= 12_000 && !content.isEmpty ? content : "请查看 workspace 中 ID 为 \(idea.id) 的笔记，并根据其中的内容帮我推进。"
-        do { return try await createTask(prompt: prompt, ideaId: idea.id, requestId: "idea-" + idea.id) }
+        do { return try await sendMainMessage(text: prompt, requestId: "idea-" + idea.id, ideaId: idea.id) }
         catch { self.error = error.localizedDescription; return nil }
     }
 

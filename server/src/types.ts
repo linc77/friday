@@ -1,5 +1,7 @@
 import type { PersonalWorkspaceSettings } from './personal-workspace.js';
 
+export const mainConversationId = 'friday-main';
+
 export type TaskStatus = 'queued' | 'running' | 'waiting' | 'needs_project' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type TaskMode = 'auto' | 'assistant' | 'research' | 'code';
 export type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel';
@@ -25,7 +27,7 @@ export type AssistantTool = { id: string; name: string; status: 'preparing' | 'p
 export type AssistantActivity = { phase: 'preparing' | 'thinking' | 'responding' | 'preparingTool' | 'tools' | 'retrying' | 'compacting'; round: number; tool?: string };
 export type ChatMessage = {
   id: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'divider';
   text: string;
   thinking?: string;
   tools?: AssistantTool[];
@@ -67,6 +69,7 @@ export type WorkItem = {
   approvals: Approval[];
   conversationId?: number;
   messages?: ChatMessage[];
+  prefixMessages?: ChatMessage[];
   assistantActivity?: AssistantActivity;
   personalTopic?: 'health';
   healthContext?: boolean;

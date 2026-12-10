@@ -6,14 +6,12 @@ import UIKit
 #endif
 
 enum FridaySection: String, CaseIterable, Identifiable {
-    case chat = "对话", inbox = "笔记", projects = "Workspace", memory = "记忆", settings = "设置"
+    case chat = "对话", inbox = "笔记", settings = "设置"
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .chat: FridaySymbols.chat
         case .inbox: "scribble"
-        case .projects: "folder"
-        case .memory: "sparkles"
         case .settings: "gear"
         }
     }
@@ -28,16 +26,12 @@ final class FridayNavigation: ObservableObject {
 public struct FridayRootView: View {
     @State private var store: FridayStore
     @StateObject private var navigation = FridayNavigation()
-    @State private var selectedConversation: String?
-    @State private var startingConversation = false
     @State private var mobileTab = 0
     @FridayPreference(FridayPreferenceKeys.appearance) private var appearance: FridayAppearance = .system
     @FridayPreference(FridayPreferenceKeys.language) private var language: FridayLanguage = .chinese
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @State private var mobileKeyboardVisible = false
-    @State private var chatSidebarVisible = true
-    @State private var showingChatSidebarSheet = false
     @State private var settingsSidebarVisible = true
     @State private var mobileSettingsSection: MobileSettingsSection = .connection
     @State private var wasInBackground = false
@@ -76,24 +70,17 @@ public struct FridayRootView: View {
             }
             .ignoresSafeArea(.container, edges: .top)
             .background { FridayWindowBackground().ignoresSafeArea() }
-            .focusedSceneValue(\.newFridayConversation, { newConversation() })
             .toolbarBackground(.hidden, for: .windowToolbar)
             .frame(minWidth: 920, minHeight: 620)
             #else
             FridayMobileRootContent(
                 store: store,
                 mobileTab: $mobileTab,
-                selectedConversation: $selectedConversation,
-                startingConversation: $startingConversation,
-                chatSidebarVisible: $chatSidebarVisible,
-                showingChatSidebarSheet: $showingChatSidebarSheet,
                 settingsSidebarVisible: $settingsSidebarVisible,
                 mobileSettingsSection: $mobileSettingsSection,
                 conversation: { conversationView },
                 inbox: { inbox },
-                connectionStatus: { connectionStatus },
-                newConversation: newConversation,
-                openConversation: openConversation
+                connectionStatus: { connectionStatus }
             )
             .modifier(FridayMobileAdaptiveHost())
             .environment(\.fridayMobileTabSelection, $mobileTab)
@@ -143,15 +130,15 @@ public struct FridayRootView: View {
             #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .fridayOpenConversation)) { note in
-            if let id = note.object as? String {
+            if note.object is String {
                 UserDefaults.standard.removeObject(forKey: "friday.openConversation")
-                openConversation(id)
+                openMainSession()
             }
         }
         .onAppear {
-            if let id = UserDefaults.standard.string(forKey: "friday.openConversation") {
+            if UserDefaults.standard.string(forKey: "friday.openConversation") != nil {
                 UserDefaults.standard.removeObject(forKey: "friday.openConversation")
-                openConversation(id)
+                openMainSession()
             }
         }
         #if os(iOS)
@@ -167,7 +154,7 @@ public struct FridayRootView: View {
 
     #if os(macOS)
     private var sidebar: some View {
-        FridaySidebar(navigation: navigation, activeCount: store.conversations.filter(\.active).count)
+        FridaySidebar(navigation: navigation, activeCount: store.activeMainCount)
             .equatable()
     }
     #endif
@@ -223,26 +210,13 @@ public struct FridayRootView: View {
         switch section {
         case .chat:
             #if os(macOS)
-            HStack(spacing: FridayTheme.paneSpacing) {
-                ConversationSidebar(
-                    store: store,
-                    selectedID: $selectedConversation,
-                    startingNew: $startingConversation,
-                    onNew: newConversation
-                )
+            conversationView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .fridayPaneSurface()
-
-                conversationView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .fridayPaneSurface()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             #else
             conversationView
             #endif
         case .inbox: inbox
-        case .projects: ProjectsView(store: store)
-        case .memory: MemoriesView(store: store)
         case .settings:
             #if os(macOS)
             FridaySettingsView(store: store, selection: $settingsSection)
@@ -254,41 +228,15 @@ public struct FridayRootView: View {
 
     private var inbox: some View {
         InboxView(store: store) { idea in
-            Task { if let id = await store.delegate(idea) { openConversation(id) } }
+            Task { if await store.delegate(idea) != nil { openMainSession() } }
         }
-    }
-
-    private var activeConversationID: String? {
-        if let selectedConversation, store.conversations.contains(where: { $0.id == selectedConversation }) {
-            return selectedConversation
-        }
-        return store.conversations.max(by: { $0.updatedAt < $1.updatedAt })?.id
     }
 
     @ViewBuilder private var conversationView: some View {
-        if !startingConversation, let id = activeConversationID {
-            ConversationDetailView(store: store, id: id, onDeleted: {
-                if selectedConversation == id { selectedConversation = nil }
-            })
-            .id(id)
-        } else {
-            NewConversationView(store: store, onCreated: openConversation)
-        }
+        ConversationDetailView(store: store)
     }
 
-    private func newConversation() {
-        startingConversation = true
-        selectedConversation = nil
-        #if os(macOS)
-        navigation.section = .chat
-        #else
-        mobileTab = 0
-        #endif
-    }
-
-    private func openConversation(_ id: String) {
-        startingConversation = false
-        selectedConversation = id
+    private func openMainSession() {
         #if os(macOS)
         navigation.section = .chat
         #else
@@ -324,9 +272,15 @@ private struct FridaySidebar: View, Equatable {
                     navigation.section = item
                 } label: {
                     HStack(spacing: 9) {
-                        FridaySidebarSymbolImage(systemName: item.icon, motion: item == .settings ? .rotate : .drawOn)
-                            .font(.system(size: 13.5, weight: .regular))
-                            .frame(width: 18)
+                        if item == .chat {
+                            FridaySymbolImage(systemName: item.icon)
+                                .font(.system(size: 13.5, weight: .regular))
+                                .frame(width: 18)
+                        } else {
+                            FridaySidebarSymbolImage(systemName: item.icon, motion: item == .settings ? .rotate : .drawOn)
+                                .font(.system(size: 13.5, weight: .regular))
+                                .frame(width: 18)
+                        }
                         Text(fridayString: item.rawValue)
                             .font(.system(size: 13, weight: selected ? .medium : .regular))
                         Spacer(minLength: 0)
@@ -383,22 +337,18 @@ private struct FridaySidebarButtonBody: View {
 private struct FridayMobileRootContent<Conversation: View, Inbox: View, ConnectionStatus: View>: View {
     @Bindable var store: FridayStore
     @Binding var mobileTab: Int
-    @Binding var selectedConversation: String?
-    @Binding var startingConversation: Bool
-    @Binding var chatSidebarVisible: Bool
-    @Binding var showingChatSidebarSheet: Bool
     @Binding var settingsSidebarVisible: Bool
     @Binding var mobileSettingsSection: MobileSettingsSection
     @ViewBuilder let conversation: () -> Conversation
     @ViewBuilder let inbox: () -> Inbox
     @ViewBuilder let connectionStatus: () -> ConnectionStatus
-    let newConversation: () -> Void
-    let openConversation: (String) -> Void
 
     @Environment(\.fridayMobileLayout) private var layout
+    @State private var startingNewTopic = false
 
-    private var activeConversationID: String? {
-        selectedConversation ?? store.conversations.max(by: { $0.updatedAt < $1.updatedAt })?.id
+    private var canStartNewTopic: Bool {
+        guard store.connected, !startingNewTopic, let main = store.mainConversation, !main.active else { return false }
+        return !(main.messages ?? []).isEmpty
     }
 
     var body: some View {
@@ -415,69 +365,24 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, Connecti
                 .tabItem { Label(friday: "设置", systemImage: "gear") }
                 .tag(2)
         }
-        .onChange(of: layout.isWideSplitLayout) { _, isWide in
-            if isWide { showingChatSidebarSheet = false }
-        }
     }
 
-    @ViewBuilder
     private var chatTab: some View {
-        if layout.isWideSplitLayout {
-            FridayMobileSplitShell(sidebarVisible: chatSidebarVisible) {
-                MobileConversationSidebar(
-                    store: store,
-                    selectedID: activeConversationID,
-                    startingNew: startingConversation,
-                    isSheet: false,
-                    select: openConversation,
-                    createNew: newConversation,
-                    dismiss: nil
-                )
-            } detail: {
-                chatNavigationStack
-            }
-        } else {
-            chatNavigationStack
-                .sheet(isPresented: $showingChatSidebarSheet) {
-                    NavigationStack {
-                        MobileConversationSidebar(
-                            store: store,
-                            selectedID: activeConversationID,
-                            startingNew: startingConversation,
-                            isSheet: true,
-                            select: openConversation,
-                            createNew: newConversation,
-                            dismiss: { showingChatSidebarSheet = false }
-                        )
-                        .navigationTitle(Text(friday: "对话"))
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button(friday: "完成") { showingChatSidebarSheet = false }
-                            }
-                        }
-                    }
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-                }
-        }
-    }
-
-    private var chatNavigationStack: some View {
         NavigationStack {
             conversation()
                 .fridayMobileHomeNavigation()
-                .navigationTitle("")
+                .navigationTitle("Friday")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        FridayMobileSidebarToggleButton(isOpen: layout.isWideSplitLayout ? chatSidebarVisible : showingChatSidebarSheet) {
-                            if layout.isWideSplitLayout { chatSidebarVisible.toggle() }
-                            else { showingChatSidebarSheet = true }
-                        }
-                    }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(friday: "新对话", systemImage: "square.and.pencil", action: newConversation)
+                        Button(friday: "新话题", systemImage: "plus.bubble") {
+                            startingNewTopic = true
+                            Task {
+                                _ = await store.startNewTopic()
+                                startingNewTopic = false
+                            }
+                        }
+                        .disabled(!canStartNewTopic)
                     }
                 }
         }

@@ -7,13 +7,14 @@ import UniformTypeIdentifiers
 struct ConversationDetailView: View {
     @ReadingPreferences private var reading: ReadingStyle
     @Bindable var store: FridayStore
-    let id: String
-    var onDeleted: (() -> Void)? = nil
 
-    @State private var message = ""
+    @FridayPreference("friday.chatDraft") private var message = ""
     @State private var images: [IdeaImage] = []
     @State private var requestId = UUID().uuidString
     @State private var sending = false
+    @State private var startingNewTopic = false
+    @State private var switchingWorkspace = false
+    @State private var showActivePiDrawer = false
     @State private var sendError: String?
     @State private var followingEnd = true
     @State private var scrollRequest = 0
@@ -22,55 +23,54 @@ struct ConversationDetailView: View {
     @Environment(\.fridayMobileLayout) private var mobileLayout
     #endif
 
-    private var task: WorkItem? { store.tasks.first { $0.id == id } }
-    private var delegatedTasks: [WorkItem] { store.delegatedPiTasks(for: id) }
+    private var task: WorkItem? { store.mainConversation }
+    private var delegatedTasks: [WorkItem] { store.mainDelegatedPiTasks }
+    private var activePiTasks: [WorkItem] {
+        delegatedTasks.filter { $0.active || !$0.pendingApprovals.isEmpty }
+    }
     private var linkedProject: Project? {
         guard let pid = task?.projectId else { return nil }
         return store.projects.first { $0.id == pid }
     }
     private var canSend: Bool {
-        guard let task, store.connected, !sending, !task.active else { return false }
+        guard store.connected, !sending else { return false }
         return !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty
+    }
+    private var canStartNewTopic: Bool {
+        guard store.connected, !startingNewTopic, let task, !task.active else { return false }
+        return !displayMessages(task).isEmpty
     }
 
     var body: some View {
-        Group {
-            if let task {
-                conversationBody(task)
-            } else {
-                EmptyPanel(icon: FridaySymbols.chat, title: "对话不存在", subtitle: "请选择其他对话或开始新对话。")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(FridayTheme.conversationCanvas)
+        conversationBody
+            .task(id: task?.updatedAt) {
+                if let task, task.unread == true {
+                    await store.updateTask(task.id, changes: ["read": true])
+                }
             }
-        }
-        .onChange(of: id) { _, _ in
-            message = ""
-            images = []
-            requestId = UUID().uuidString
-            sendError = nil
-            followingEnd = true
-        }
-        .task(id: id) {
-            if task?.unread == true {
-                await store.updateTask(id, changes: ["read": true])
+            .onChange(of: activePiTasks.isEmpty) { _, isEmpty in
+                if isEmpty { showActivePiDrawer = false }
             }
-        }
     }
 
     @ViewBuilder
-    private func conversationBody(_ task: WorkItem) -> some View {
+    private var conversationBody: some View {
         #if os(macOS)
         VStack(spacing: 0) {
-            header(task)
+            header
             Divider().opacity(0.45)
-            transcriptArea(task)
-            macComposer(task)
+            if !activePiTasks.isEmpty {
+                activePiBanner
+                Divider().opacity(0.35)
+            }
+            transcriptArea()
+            macComposer
         }
         .background(FridayTheme.conversationCanvas)
         #else
         GeometryReader { geometry in
             let topInset = mobileLayout.usesTopSafeAreaFade ? geometry.safeAreaInsets.top : 0
-            transcriptArea(task, topInset: topInset)
+            transcriptArea(topInset: topInset)
                 .ignoresSafeArea(.container, edges: mobileLayout.usesTopSafeAreaFade ? .top : [])
                 .modifier(FridayHiddenTopScrollEdge())
                 .modifier(FridayMobileTopFade(inset: topInset))
@@ -78,25 +78,26 @@ struct ConversationDetailView: View {
         .background(FridayTheme.conversationCanvas)
         .fridayMobileBottomBar {
             FridayMobileComposerDock(notice: sendError ?? store.error) {
-                if task.active {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text(fridayString: activityLabel(task))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button(friday: "停止") { Task { await store.cancelTask(task.id) } }
-                            .buttonStyle(FridayButtonStyle(compact: true))
+                VStack(spacing: 6) {
+                    if let task, task.active {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(fridayString: activityLabel(task))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(friday: "停止") { Task { await store.cancelTask(task.id) } }
+                                .buttonStyle(FridayButtonStyle(compact: true))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 4)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                } else {
                     FridayMobileComposer(
                         message: $message,
-                        placeholder: "继续告诉 Friday…",
+                        placeholder: task == nil ? "告诉 Friday 你想做什么…" : "继续告诉 Friday…",
                         sending: sending,
                         disabled: !canSend,
-                        send: { send(task) }
+                        send: send
                     )
                 }
             }
@@ -105,104 +106,167 @@ struct ConversationDetailView: View {
     }
 
     #if os(macOS)
-    private func header(_ task: WorkItem) -> some View {
+    private var header: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: task.title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(1)
-                if let project = linkedProject {
+            Text("Friday")
+                .font(.system(size: 14, weight: .semibold))
+                .lineLimit(1)
+
+            if !store.projects.isEmpty {
+                Menu {
+                    Button {
+                        switchWorkspace(nil)
+                    } label: {
+                        if linkedProject == nil {
+                            FridaySymbolLabel(friday: "个人 Workspace", systemImage: "checkmark")
+                        } else {
+                            Text(friday: "个人 Workspace")
+                        }
+                    }
+                    Divider()
+                    ForEach(store.projects) { project in
+                        Button {
+                            switchWorkspace(project.id)
+                        } label: {
+                            if linkedProject?.id == project.id {
+                                FridaySymbolLabel(project.name, systemImage: "checkmark")
+                            } else {
+                                Text(verbatim: project.name)
+                            }
+                        }
+                    }
+                } label: {
                     HStack(spacing: 5) {
-                        FridaySymbolImage(systemName: "folder").font(.system(size: 10))
-                        Text(verbatim: project.name).font(.system(size: 11))
+                        FridaySymbolImage(systemName: "folder")
+                            .font(.system(size: 11))
+                        Group {
+                            if let project = linkedProject {
+                                Text(verbatim: project.name)
+                            } else {
+                                Text(friday: "个人 Workspace")
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
                     }
                     .foregroundStyle(FridayTheme.secondaryText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.primary.opacity(0.05), in: Capsule())
                 }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .fridayInteractiveCursor()
+                .disabled(!store.connected || switchingWorkspace)
+                .help(Text(friday: "切换当前 Workspace"))
             }
-            Spacer(minLength: 8)
-            if task.active {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(fridayString: activityLabel(task))
-                        .font(.caption)
-                        .foregroundStyle(FridayTheme.secondaryText)
-                }
-            }
-            Button {
-                Task { await store.updateTask(task.id, changes: ["pinned": !task.isPinned]) }
-            } label: {
-                FridaySymbolImage(systemName: task.isPinned ? "pin.fill" : "pin")
-                    .font(.system(size: 12))
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(FridaySymbolButtonStyle())
-            .help(Text(fridayString: task.isPinned ? "取消置顶" : "置顶"))
 
-            Button(role: .destructive) {
+            Spacer(minLength: 8)
+
+            Button {
+                startingNewTopic = true
                 Task {
-                    await store.deleteTask(task.id)
-                    onDeleted?()
+                    _ = await store.startNewTopic()
+                    startingNewTopic = false
                 }
             } label: {
-                FridaySymbolImage(systemName: "trash")
-                    .font(.system(size: 12))
-                    .frame(width: 26, height: 26)
+                FridaySymbolLabel(friday: "新话题", systemImage: "plus.bubble")
+                    .font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(FridaySymbolButtonStyle())
-            .help(Text(friday: "删除对话"))
+            .buttonStyle(FridayButtonStyle(compact: true))
+            .disabled(!canStartNewTopic)
+            .help(Text(friday: "开启新话题（保留上方聊天记录，重置模型上下文）"))
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
     }
+
+    private var activePiBanner: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Button { showActivePiDrawer.toggle() } label: {
+                    HStack(spacing: 7) {
+                        FridaySymbolImage(systemName: showActivePiDrawer ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10))
+                        FridaySymbolImage(systemName: "terminal")
+                            .font(.system(size: 12))
+                            .foregroundStyle(FridayTheme.accent)
+                        Text(friday: "Pi 后台执行中（\(activePiTasks.count)）")
+                            .font(.caption.weight(.medium))
+                    }
+                }
+                .buttonStyle(FridaySymbolButtonStyle())
+                Spacer()
+                ProgressView().controlSize(.mini)
+            }
+            if showActivePiDrawer {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(activePiTasks) { child in
+                        PiDelegationCard(store: store, task: child)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(.primary.opacity(0.025))
+    }
     #endif
 
-    private func transcriptArea(_ task: WorkItem, topInset: CGFloat = 0) -> some View {
-        let messages = displayMessages(task)
-        let scrollSignature = "\(messages.count):\(messages.last?.text.count ?? 0):\(delegatedTasks.count):\(delegatedTasks.last?.events.count ?? 0):\(task.pendingApprovals.count):\(task.status)"
+    private func transcriptArea(topInset: CGFloat = 0) -> some View {
+        let messages = task.map(displayMessages) ?? []
+        let scrollSignature = "\(messages.count):\(messages.last?.text.count ?? 0):\(delegatedTasks.count):\(delegatedTasks.last?.events.count ?? 0):\(task?.pendingApprovals.count ?? 0):\(task?.status ?? "empty")"
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(messages) { item in
-                            MessageBubbleView(store: store, message: item, workspacePath: task.cwd)
-                        }
+                        if messages.isEmpty && delegatedTasks.isEmpty {
+                            PageHeading(title: "想到什么，直接说。", subtitle: "一个想法，一件想推进的事。")
+                                .padding(.top, 36)
+                        } else {
+                            ForEach(messages) { item in
+                                MessageBubbleView(store: store, message: item, workspacePath: task?.cwd ?? "")
+                            }
 
-                        if !delegatedTasks.isEmpty {
-                            ForEach(delegatedTasks) { child in
-                                PiDelegationCard(store: store, task: child)
+                            if !delegatedTasks.isEmpty {
+                                ForEach(delegatedTasks.suffix(6)) { child in
+                                    PiDelegationCard(store: store, task: child)
+                                }
                             }
                         }
 
-                        if task.status == "needs_project" {
+                        if let task, task.status == "needs_project" {
                             WorkspaceChoice(store: store, task: task)
                         }
 
-                        ForEach(task.pendingApprovals) { approval in
-                            ApprovalCardView(store: store, taskId: task.id, approval: approval)
-                        }
-
-                        if task.active && task.pendingApprovals.isEmpty {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text(fridayString: activityLabel(task))
-                                    .font(.callout)
-                                    .foregroundStyle(FridayTheme.secondaryText)
+                        if let task {
+                            ForEach(task.pendingApprovals) { approval in
+                                ApprovalCardView(store: store, taskId: task.id, approval: approval)
                             }
-                            .padding(.vertical, 4)
-                        }
 
-                        if let error = task.error, !error.isEmpty {
-                            HStack(alignment: .top, spacing: 8) {
-                                FridaySymbolImage(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.orange)
-                                Text(verbatim: error)
-                                    .font(.callout)
-                                    .foregroundStyle(.orange)
-                                    .textSelection(.enabled)
+                            if task.active && task.pendingApprovals.isEmpty {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text(fridayString: activityLabel(task))
+                                        .font(.callout)
+                                        .foregroundStyle(FridayTheme.secondaryText)
+                                }
+                                .padding(.vertical, 4)
                             }
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+
+                            if let error = task.error, !error.isEmpty {
+                                HStack(alignment: .top, spacing: 8) {
+                                    FridaySymbolImage(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                    Text(verbatim: error)
+                                        .font(.callout)
+                                        .foregroundStyle(.orange)
+                                        .textSelection(.enabled)
+                                }
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                            }
                         }
 
                         Color.clear.frame(height: 1).id("conversation-bottom")
@@ -252,7 +316,7 @@ struct ConversationDetailView: View {
     }
 
     #if os(macOS)
-    private func macComposer(_ task: WorkItem) -> some View {
+    private var macComposer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let sendError {
                 Text(fridayString: sendError)
@@ -268,7 +332,7 @@ struct ConversationDetailView: View {
                 }
                 ZStack(alignment: .topLeading) {
                     if message.isEmpty {
-                        Text(friday: "继续告诉 Friday…（Enter 发送，Shift+Enter 换行）")
+                        Text(fridayString: task == nil ? "告诉 Friday 你想做什么…（Enter 发送，Shift+Enter 换行）" : "继续告诉 Friday…（Enter 发送，Shift+Enter 换行）")
                             .font(reading.bodyFont)
                             .foregroundStyle(.tertiary)
                             .padding(.leading, 5)
@@ -281,7 +345,7 @@ struct ConversationDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .scrollContentBackground(.hidden)
                         .focused($composerFocused)
-                        .onChatSubmit { send(task) }
+                        .onChatSubmit { send() }
                 }
                 HStack(spacing: 10) {
                     Button { pickImages() } label: {
@@ -290,29 +354,29 @@ struct ConversationDetailView: View {
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(FridaySymbolButtonStyle())
-                    .disabled(sending || task.active)
+                    .disabled(sending)
                     .help(Text(friday: "添加图片"))
 
                     Spacer(minLength: 0)
 
-                    if task.active {
+                    if let task, task.active {
                         Button {
                             Task { await store.cancelTask(task.id) }
                         } label: {
                             FridaySymbolLabel(friday: "停止", systemImage: "stop.fill")
                         }
                         .buttonStyle(FridayButtonStyle(compact: true))
-                    } else {
-                        if sending { ProgressView().controlSize(.small) }
-                        Button {
-                            send(task)
-                        } label: {
-                            FridaySymbolLabel(friday: "发送", systemImage: "arrow.up")
-                        }
-                        .buttonStyle(FridayButtonStyle(prominent: true, compact: true))
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!canSend)
                     }
+
+                    if sending { ProgressView().controlSize(.small) }
+                    Button {
+                        send()
+                    } label: {
+                        FridaySymbolLabel(friday: "发送", systemImage: "arrow.up")
+                    }
+                    .buttonStyle(FridayButtonStyle(prominent: true, compact: true))
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canSend)
                 }
             }
             .padding(14)
@@ -323,8 +387,17 @@ struct ConversationDetailView: View {
         .padding(.top, 8)
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity)
+        .onAppear { composerFocused = true }
         .onChange(of: message) { _, _ in
             if !sending { requestId = UUID().uuidString; sendError = nil }
+        }
+    }
+
+    private func switchWorkspace(_ projectId: String?) {
+        switchingWorkspace = true
+        Task {
+            _ = await store.setMainWorkspace(projectId)
+            switchingWorkspace = false
         }
     }
 
@@ -351,7 +424,7 @@ struct ConversationDetailView: View {
     }
     #endif
 
-    private func send(_ task: WorkItem) {
+    private func send() {
         guard canSend else { return }
         let text = message
         let attached = images
@@ -361,7 +434,7 @@ struct ConversationDetailView: View {
         followingEnd = true
         Task {
             do {
-                try await store.sendMessage(taskId: task.id, text: text, requestId: reqId, images: attached)
+                _ = try await store.sendMainMessage(text: text, requestId: reqId, images: attached)
                 if message == text { message = "" }
                 images = []
                 requestId = UUID().uuidString
@@ -414,7 +487,21 @@ private struct MessageBubbleView: View {
     @State private var showTools = false
 
     var body: some View {
-        if message.role == "user" {
+        if message.role == "divider" {
+            HStack(spacing: 12) {
+                Rectangle()
+                    .fill(.primary.opacity(0.08))
+                    .frame(height: 1)
+                Text(fridayString: message.text)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(FridayTheme.secondaryText)
+                    .fixedSize()
+                Rectangle()
+                    .fill(.primary.opacity(0.08))
+                    .frame(height: 1)
+            }
+            .padding(.vertical, 6)
+        } else if message.role == "user" {
             VStack(alignment: .trailing, spacing: 8) {
                 if let imgs = message.images, !imgs.isEmpty {
                     TaskImageRail(store: store, images: imgs, wraps: true)

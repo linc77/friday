@@ -20,6 +20,7 @@ import {
 import { WorkspaceDoc } from './state.js';
 import {
   activeStatuses,
+  mainConversationId,
   type ApprovalDecision,
   type Executor,
   type IdeaImage,
@@ -45,6 +46,7 @@ type TaskInput = {
   predecessor: number | null;
   images?: IdeaImage[];
   requestId?: string;
+  proactiveSource?: 'health' | 'pi';
 };
 
 type TaskCheckpoint = { phase: 'queued' } | { phase: 'execute'; externalStarted?: boolean };
@@ -134,12 +136,16 @@ export class Engine extends EventEmitter {
           }
           // Never blindly replay an uncertain external execution after restart.
           if (task.state.checkpoint.externalStarted) {
+            const errorText = '服务曾中断，Pi 执行结果未知，请确认当前文件状态后再继续。';
             await this.patchTask(current.id, item => {
               item.status = 'interrupted';
-              item.error = '服务曾中断，Pi 执行结果未知，请确认当前文件状态后再继续。';
+              item.error = errorText;
               item.approvals.forEach(a => { if (a.state === 'pending') a.state = 'expired'; });
             });
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'interrupted' } } }), ctx);
+            if (current.parentId) {
+              await this.reportPiOutcome(current.parentId, current.id, 'interrupted', errorText).catch(() => {});
+            }
             return;
           }
           try {
@@ -184,14 +190,21 @@ export class Engine extends EventEmitter {
               item.approvals.forEach(a => { if (a.state === 'pending') a.state = 'expired'; });
             });
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'completed' } } }), ctx);
+            if (current.parentId) {
+              await this.reportPiOutcome(current.parentId, current.id, 'completed', result).catch(() => {});
+            }
           } catch (error) {
             if (runtime.signal.aborted) throw error;
+            const errorText = error instanceof Error ? error.message : 'Pi 执行失败';
             await this.patchTask(current.id, item => {
               item.status = 'failed';
-              item.error = error instanceof Error ? error.message : 'Pi 执行失败';
+              item.error = errorText;
               item.approvals.forEach(a => { if (a.state === 'pending') a.state = 'expired'; });
             });
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'failed' } } }), ctx);
+            if (current.parentId) {
+              await this.reportPiOutcome(current.parentId, current.id, 'failed', errorText).catch(() => {});
+            }
           }
         },
       },
@@ -231,7 +244,7 @@ export class Engine extends EventEmitter {
               item.status = item.approvals.some(a => a.state === 'pending') ? 'waiting' : 'running';
               item.error = null;
             });
-            const result = await this.assistant.run(work, task.input.prompt, task.input.requestId, ctx);
+            const result = await this.assistant.run(work, task.input.prompt, task.input.requestId, ctx, task.input.proactiveSource ?? false);
             if ((await this.snapshot()).tasks.find(t => t.id === work.id)?.workspaceRequest) {
               await this.patchTask(work.id, item => { item.status = 'needs_project'; item.result = result; item.artifact = null; });
               await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'needs_project' } } }), ctx);
@@ -239,7 +252,7 @@ export class Engine extends EventEmitter {
             }
             await writeFile(join(this.directory, 'artifacts', `${work.id}.md`), `# ${work.title}\n\n${result}\n`, { mode: 0o600 });
             await this.patchTask(work.id, item => {
-              item.status = 'completed';
+              if (item.durableId === Number(task.id)) item.status = 'completed';
               item.result = result;
               item.artifact = `${work.id}.md`;
               item.unread = true;
@@ -250,7 +263,7 @@ export class Engine extends EventEmitter {
           } catch (error) {
             if (runtime.signal.aborted) throw error;
             await this.patchTask(task.input.id, item => {
-              item.status = 'failed';
+              if (item.durableId === Number(task.id)) item.status = 'failed';
               item.error = error instanceof Error ? error.message : 'Friday 执行失败';
               finishAssistantTranscript(item);
               item.approvals.forEach(a => { if (a.state === 'pending') a.state = 'expired'; });
@@ -307,12 +320,43 @@ export class Engine extends EventEmitter {
       );
       this.root = await this.harness.root(context);
 
-      // Expire non-question pending approvals from a previous process.
+      // Expire non-question pending approvals from a previous process and converge legacy
+      // multi-conversation Friday items into the single friday-main session (keeping latest).
       await this.mutate(state => {
         for (const task of state.tasks) {
           if (task.agent === 'friday') {
             for (const approval of task.approvals) {
               if (approval.state === 'pending' && approval.method !== 'friday/requestUserInput') approval.state = 'expired';
+            }
+          }
+        }
+        const activeFriday = state.tasks.filter(t => t.agent === 'friday' && !t.archivedAt);
+        let main = state.tasks.find(t => t.id === mainConversationId);
+        if (!main && activeFriday.length > 0) {
+          const regular = activeFriday.filter(t => t.personalTopic !== 'health');
+          const pool = regular.length > 0 ? regular : activeFriday;
+          const latest = [...pool].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]!;
+          const oldId = latest.id;
+          latest.id = mainConversationId;
+          latest.title = 'Friday';
+          delete latest.personalTopic;
+          for (const child of state.tasks) {
+            if (child.parentId === oldId) child.parentId = mainConversationId;
+          }
+          for (const idea of state.ideas) {
+            if (idea.taskId === oldId) idea.taskId = mainConversationId;
+          }
+          for (const [reqKey, mapped] of Object.entries(state.requests)) {
+            if (mapped === oldId) state.requests[reqKey] = mainConversationId;
+          }
+          main = latest;
+        }
+        if (main) {
+          main.archivedAt = null;
+          const stamp = now();
+          for (const task of state.tasks) {
+            if (task.agent === 'friday' && task.id !== mainConversationId && !task.archivedAt) {
+              task.archivedAt = stamp;
             }
           }
         }
@@ -382,32 +426,41 @@ export class Engine extends EventEmitter {
         return;
       }
 
-      if (input.continueId) {
-        const existing = state.tasks.find(t => t.id === input.continueId);
-        if (!existing) throw new Error('对话不存在');
-        if (existing.personalTopic === 'health' && !(await this.proactive.state()).settings.modelConsent) {
-          throw new Error('请先在健康设置中允许模型分析健康摘要');
+      if (agent === 'friday') {
+        if (input.ideaId) {
+          const linked = state.ideas.find(i => i.id === input.ideaId)?.taskId;
+          if (linked && state.tasks.some(t => t.id === linked)) {
+            state.requests[input.requestId] = linked;
+            state.revision++;
+            taskId = linked;
+            return;
+          }
         }
-        if (existing.healthContext && !(await this.proactive.state()).settings.modelConsent) {
-          throw new Error('此对话包含健康数据，请先在健康设置中重新开启模型分析授权');
+
+        const timestamp = now();
+        let existing = state.tasks.find(t => t.id === mainConversationId);
+        if (!existing && input.continueId) {
+          existing = state.tasks.find(t => t.id === input.continueId && t.agent === 'friday');
         }
-        if (input.projectId && input.projectId !== existing.projectId) {
-          const project = state.projects.find(p => p.id === input.projectId);
-          if (!project) throw new Error('项目不存在');
-          existing.projectId = project.id;
-          existing.cwd = project.path;
-        } else if (!existing.projectId && !input.projectId && existing.agent === 'friday') {
-          existing.cwd = personalCwd;
-        }
-        existing.workspaceRequest = null;
-        existing.status = 'queued';
-        existing.error = null;
-        existing.lastRequestId = input.requestId;
-        existing.updatedAt = now();
-        if (existing.agent === 'friday') {
-          existing.messages = [...(existing.messages ?? []), { id: input.requestId, role: 'user', text: input.prompt, at: now(), ...(input.images?.length ? { images: input.images } : {}) }];
-          const extensions = existing.personalTopic === 'health' ? [this.proactive.assistantExtension] : [this.assistant.extension];
-          await configure(tx, existing.conversationId! as ConversationId, { model: modelRef, extensions });
+
+        if (existing) {
+          if (input.projectId && input.projectId !== existing.projectId) {
+            const project = state.projects.find(p => p.id === input.projectId);
+            if (!project) throw new Error('项目不存在');
+            existing.projectId = project.id;
+            existing.cwd = project.path;
+          } else if (!existing.projectId && !input.projectId) {
+            existing.cwd = personalCwd;
+          }
+          existing.archivedAt = null;
+          existing.mode = input.mode;
+          existing.workspaceRequest = null;
+          existing.status = 'queued';
+          existing.error = null;
+          existing.lastRequestId = input.requestId;
+          existing.updatedAt = timestamp;
+          existing.messages = [...(existing.messages ?? []), { id: input.requestId, role: 'user' as const, text: input.prompt, at: timestamp, ...(input.images?.length ? { images: input.images } : {}) }].slice(-100);
+          await configure(tx, existing.conversationId! as ConversationId, { model: modelRef, extensions: [this.assistant.extension] });
           const durable = await tx.createTask(
             this.response,
             {
@@ -421,49 +474,25 @@ export class Engine extends EventEmitter {
           );
           existing.durableId = Number(durable);
           state.assistantQueueTail = Number(durable);
-        } else {
-          const durable = await tx.createTask(
-            this.execution,
-            {
-              id: existing.id,
-              prompt: input.prompt,
-              predecessor: existing.durableId,
-              ...(input.images?.length ? { images: input.images } : {}),
-              requestId: input.requestId,
-            },
-            { ownership: { kind: 'conversation' } },
-          );
-          existing.durableId = Number(durable);
-        }
-        state.requests[input.requestId] = existing.id;
-        state.revision++;
-        taskId = existing.id;
-        return;
-      }
-
-      if (input.ideaId) {
-        const linked = state.ideas.find(i => i.id === input.ideaId)?.taskId;
-        if (linked && state.tasks.some(t => t.id === linked)) {
-          state.requests[input.requestId] = linked;
+          if (input.ideaId) {
+            const idea = state.ideas.find(i => i.id === input.ideaId);
+            if (idea) idea.taskId = existing.id;
+          }
+          state.requests[input.requestId] = existing.id;
           state.revision++;
-          taskId = linked;
+          taskId = existing.id;
           return;
         }
-      }
 
-      const project = input.projectId ? state.projects.find(p => p.id === input.projectId) : undefined;
-      if (input.projectId && !project) throw new Error('项目不存在');
-      const cwd = project?.path ?? personalCwd;
-      const id = randomUUID();
-      const timestamp = now();
-
-      if (agent === 'friday') {
+        const project = input.projectId ? state.projects.find(p => p.id === input.projectId) : undefined;
+        if (input.projectId && !project) throw new Error('项目不存在');
+        const cwd = project?.path ?? personalCwd;
         const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
         await configure(tx, conversation.id, { model: modelRef, extensions: [this.assistant.extension] });
         const durable = await tx.createTask(
           this.response,
           {
-            id,
+            id: mainConversationId,
             prompt: input.prompt,
             predecessor: state.assistantQueueTail ?? null,
             ...(input.images?.length ? { images: input.images } : {}),
@@ -472,8 +501,8 @@ export class Engine extends EventEmitter {
           { ownership: { kind: 'conversation' } },
         );
         const item: WorkItem = {
-          id,
-          title: deriveTitle(input.prompt),
+          id: mainConversationId,
+          title: 'Friday',
           prompt: input.prompt,
           projectId: project?.id ?? null,
           cwd,
@@ -499,47 +528,89 @@ export class Engine extends EventEmitter {
         state.assistantQueueTail = Number(durable);
         if (input.ideaId) {
           const idea = state.ideas.find(i => i.id === input.ideaId);
-          if (idea) idea.taskId = id;
+          if (idea) idea.taskId = mainConversationId;
         }
-      } else {
+        state.requests[input.requestId] = mainConversationId;
+        state.revision++;
+        taskId = mainConversationId;
+        return;
+      }
+
+      if (input.continueId) {
+        const existing = state.tasks.find(t => t.id === input.continueId && t.agent === 'pi');
+        if (!existing) throw new Error('任务不存在');
+        if (input.projectId && input.projectId !== existing.projectId) {
+          const project = state.projects.find(p => p.id === input.projectId);
+          if (!project) throw new Error('项目不存在');
+          existing.projectId = project.id;
+          existing.cwd = project.path;
+        }
+        existing.workspaceRequest = null;
+        existing.status = 'queued';
+        existing.error = null;
+        existing.lastRequestId = input.requestId;
+        existing.updatedAt = now();
         const durable = await tx.createTask(
           this.execution,
           {
-            id,
+            id: existing.id,
             prompt: input.prompt,
-            predecessor: null,
+            predecessor: existing.durableId,
             ...(input.images?.length ? { images: input.images } : {}),
             requestId: input.requestId,
           },
           { ownership: { kind: 'conversation' } },
         );
-        const item: WorkItem = {
-          id,
-          title: deriveTitle(input.prompt),
-          prompt: input.prompt,
-          projectId: project?.id ?? null,
-          cwd,
-          agent: 'pi',
-          mode: input.mode,
-          status: 'queued',
-          createdAt: timestamp,
-          updatedAt: timestamp,
-          durableId: Number(durable),
-          threadId: null,
-          turnId: null,
-          result: '',
-          error: null,
-          events: [],
-          approvals: [],
-          ...(input.parentId ? { parentId: input.parentId } : {}),
-          ...(input.model ? { model: input.model } : {}),
-          ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
-          artifact: null,
-          lastRequestId: input.requestId,
-          workspaceRequest: null,
-        };
-        state.tasks.push(item);
+        existing.durableId = Number(durable);
+        state.requests[input.requestId] = existing.id;
+        state.revision++;
+        taskId = existing.id;
+        return;
       }
+
+      const project = input.projectId ? state.projects.find(p => p.id === input.projectId) : undefined;
+      if (input.projectId && !project) throw new Error('项目不存在');
+      const cwd = project?.path ?? personalCwd;
+      const id = randomUUID();
+      const timestamp = now();
+
+      const durable = await tx.createTask(
+        this.execution,
+        {
+          id,
+          prompt: input.prompt,
+          predecessor: null,
+          ...(input.images?.length ? { images: input.images } : {}),
+          requestId: input.requestId,
+        },
+        { ownership: { kind: 'conversation' } },
+      );
+      const item: WorkItem = {
+        id,
+        title: deriveTitle(input.prompt),
+        prompt: input.prompt,
+        projectId: project?.id ?? null,
+        cwd,
+        agent: 'pi',
+        mode: input.mode,
+        status: 'queued',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        durableId: Number(durable),
+        threadId: null,
+        turnId: null,
+        result: '',
+        error: null,
+        events: [],
+        approvals: [],
+        ...(input.parentId ? { parentId: input.parentId } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+        artifact: null,
+        lastRequestId: input.requestId,
+        workspaceRequest: null,
+      };
+      state.tasks.push(item);
 
       state.requests[input.requestId] = id;
       state.revision++;
@@ -548,6 +619,111 @@ export class Engine extends EventEmitter {
 
     this.harness.resume();
     return taskId;
+  }
+
+  private async reportPiOutcome(parentId: string, childId: string, outcome: 'completed' | 'failed' | 'interrupted', detail: string) {
+    const requestId = `pi-report:${childId}:${outcome}`;
+    const modelRef = this.agentOptions?.model ?? this.modelConnection.model;
+    const summary = detail.trim().slice(0, 12_000);
+    const prompt = outcome === 'completed'
+      ? `这是后台 Pi 任务（ID: ${childId}）的完成汇报。请根据以下结果向用户简洁总结完成了什么；不要假定用户刚发了这条消息。\n\n${summary || '（无文本输出）'}`
+      : outcome === 'interrupted'
+        ? `后台 Pi 任务（ID: ${childId}）因服务中断而中止（interrupted），外部副作用状态未知：${summary}。请提醒用户先核对当前文件状态再决定是否继续；不要假定用户刚发了这条消息。`
+        : `后台 Pi 任务（ID: ${childId}）执行失败：${summary}。请向用户简洁说明失败原因并建议下一步；不要假定用户刚发了这条消息。`;
+
+    let scheduled = false;
+    await this.root.commit(async tx => {
+      const state = await tx.doc(WorkspaceDoc);
+      if (Object.hasOwn(state.requests, requestId)) return;
+      const parent = state.tasks.find(t => t.id === parentId && t.agent === 'friday');
+      if (!parent?.conversationId) return;
+      await configure(tx, parent.conversationId as ConversationId, { model: modelRef, extensions: [this.assistant.extension] });
+      const durable = await tx.createTask(
+        this.response,
+        {
+          id: parent.id,
+          prompt,
+          predecessor: state.assistantQueueTail ?? null,
+          requestId,
+          proactiveSource: 'pi',
+        },
+        { ownership: { kind: 'conversation' } },
+      );
+      parent.durableId = Number(durable);
+      parent.status = 'queued';
+      parent.error = null;
+      parent.lastRequestId = requestId;
+      parent.updatedAt = now();
+      state.assistantQueueTail = Number(durable);
+      state.requests[requestId] = parent.id;
+      state.revision++;
+      scheduled = true;
+    }, context);
+
+    if (scheduled) this.harness.resume();
+  }
+
+  async startNewTopic(label = '新话题', options: { force?: boolean; preserveProject?: boolean } = {}) {
+    const personalCwd = await this.personalWorkspace.ensure();
+    const modelRef = this.agentOptions?.model ?? this.modelConnection.model;
+    const current = (await this.snapshot()).tasks.find(t => t.id === mainConversationId);
+    if (!current) return { ok: true };
+    if (activeStatuses.includes(current.status)) {
+      if (!options.force) throw new Error('Friday 正在回复中，请稍候或先停止后再开启新话题');
+      await this.cancel(mainConversationId);
+    }
+
+    await this.root.commit(async tx => {
+      const state = await tx.doc(WorkspaceDoc);
+      const main = state.tasks.find(t => t.id === mainConversationId);
+      if (!main) return;
+      const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
+      await configure(tx, conversation.id, { model: modelRef, extensions: [this.assistant.extension] });
+      const existing = (main.messages ?? []).map(m => {
+        const copy = { ...m };
+        delete copy.streaming;
+        return copy;
+      });
+      const timestamp = now();
+      const shouldAppendDivider = existing.length > 0 && !(existing.at(-1)?.role === 'divider' && existing.at(-1)?.text === label);
+      const frozen = (shouldAppendDivider
+        ? [...existing, { id: `divider-${randomUUID()}`, role: 'divider' as const, text: label, at: timestamp }]
+        : existing).slice(-100);
+      main.conversationId = Number(conversation.id);
+      main.prefixMessages = frozen;
+      main.messages = frozen;
+      main.healthContext = false;
+      main.workspaceRequest = null;
+      main.error = null;
+      main.result = '';
+      main.status = 'completed';
+      main.approvals.forEach(a => { if (a.state === 'pending') a.state = 'expired'; });
+      delete main.assistantActivity;
+      if (!options.preserveProject) {
+        main.projectId = null;
+        main.cwd = personalCwd;
+        main.mode = 'auto';
+      }
+      main.updatedAt = timestamp;
+      state.revision++;
+    }, context);
+    return { ok: true };
+  }
+
+  async setMainWorkspace(projectId: string | null) {
+    const personalCwd = await this.personalWorkspace.ensure();
+    await this.root.commit(async tx => {
+      const state = await tx.doc(WorkspaceDoc);
+      const project = projectId ? state.projects.find(p => p.id === projectId) : undefined;
+      if (projectId && !project) throw new Error('Workspace 不存在');
+      const main = state.tasks.find(t => t.id === mainConversationId);
+      if (!main) return;
+      main.projectId = project?.id ?? null;
+      main.cwd = project?.path ?? personalCwd;
+      main.workspaceRequest = null;
+      main.updatedAt = now();
+      state.revision++;
+    }, context);
   }
 
   async answer(taskId: string, approvalId: string, decision: ApprovalDecision, answers: Record<string, string[]>) {
@@ -575,14 +751,6 @@ export class Engine extends EventEmitter {
     const state = await this.snapshot();
     const task = state.tasks.find(t => t.id === taskId);
     if (!task) throw new Error('对话或任务不存在');
-    // Also cancel any active child Pi delegations.
-    const children = state.tasks.filter(t => t.parentId === taskId && activeStatuses.includes(t.status));
-    for (const child of children) {
-      if (child.durableId !== null) {
-        await this.harness.abortTask(child.durableId as TaskId, context).catch(() => {});
-        await this.harness.waitForTask(child.durableId as TaskId, context).catch(() => {});
-      }
-    }
     if (task.durableId !== null) {
       await this.harness.abortTask(task.durableId as TaskId, context).catch(() => {});
       await this.harness.waitForTask(task.durableId as TaskId, context).catch(() => {});

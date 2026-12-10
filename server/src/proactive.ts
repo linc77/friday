@@ -5,7 +5,7 @@ import { configure, defineDoc, defineExtension, defineTask, defineTool, section,
 import { Type } from 'typebox';
 import type { Engine } from './engine.js';
 import { WorkspaceDoc } from './state.js';
-import { activeStatuses, type WorkItem } from './types.js';
+import { activeStatuses, mainConversationId, type WorkItem } from './types.js';
 import { HealthDoc, healthBrief, healthUpload, localDate, nextDaily, timezone } from './health.js';
 import { ApnsSender, PushDoc, type PushResult, type PushSender } from './notifications.js';
 
@@ -17,7 +17,7 @@ export const PersonalDoc = defineDoc<PersonalState>({ kind: 'friday.personal', v
 }) });
 type ShareInput = { key: string; generation: number; predecessor: number | null };
 type SharePhase = { phase: 'queued' } | { phase: 'share' };
-export const healthConversationId = 'friday-health';
+export const healthConversationId = mainConversationId;
 
 export class Proactive {
   readonly push: PushSender;
@@ -106,7 +106,10 @@ export class Proactive {
           if (settings.modelConsent && source?.capturedAt) {
             try {
               if (!engine.agentOptions) await engine.modelConnection.ready();
-              text = await engine.assistant.run(work, `这是约定的每日主动分享，请根据当前健康摘要分享一两个值得关注的变化，注明数据日期和缺失。不要假定用户发来了这条消息。`, task.input.key, ctx, true);
+              await engine.patchTask(work.id, item => { item.healthContext = true; });
+              const payload = JSON.stringify({ now: new Date(this.now).toISOString(), timezone: settings.timezone, focus: settings.focus, source });
+              const prompt = `这是约定的每日主动健康分享。请根据以下带日期的健康摘要及近一周趋势，用自然、简短的中文分享一两个值得关注的变化，并问一个有帮助的问题；注明数据日期和缺失（缺失不是零），不诊断疾病、不编造样本。不要假定用户发来了这条消息。\n\n${payload}`;
+              text = await engine.assistant.run(work, prompt, task.input.key, ctx, 'health');
               modelUsed = true;
             } catch (error) { if (runtime.signal.aborted) throw error; text += '\n\n模型分析暂不可用，本次先分享已同步的数字。'; }
           }
@@ -166,18 +169,19 @@ export class Proactive {
   state() { return this.engine.harness.snapshot(PersonalDoc, context).then(s => structuredClone(s!)); }
   async queue(tx: Tx, state: PersonalState, key: string) {
     if (state.runs.some(r => r.key === key)) return true;
-    const ws = await tx.doc(WorkspaceDoc); let item = ws.tasks.find(w => w.id === healthConversationId);
+    const ws = await tx.doc(WorkspaceDoc); let item = ws.tasks.find(w => w.id === mainConversationId);
     if (item && activeStatuses.includes(item.status)) return false;
     if (!item) {
       if (ws.tasks.length >= 300) { state.lastError = '对话数量已达上限，请整理后再开启每日分享'; return false; }
       const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
       const stamp = new Date(this.now).toISOString();
-      item = { id: healthConversationId, title: '健康与作息', prompt: '', projectId: null, cwd: this.engine.directory, agent: 'friday', mode: 'auto',
-        personalTopic: 'health', conversationId: conversation.id, status: 'queued', createdAt: stamp, updatedAt: stamp, durableId: null, threadId: null, turnId: null,
+      item = { id: mainConversationId, title: 'Friday', prompt: '', projectId: null, cwd: ws.personalWorkspace?.path ?? this.engine.directory, agent: 'friday', mode: 'auto',
+        conversationId: conversation.id, status: 'queued', createdAt: stamp, updatedAt: stamp, durableId: null, threadId: null, turnId: null,
         result: '', error: null, events: [], approvals: [], artifact: null, lastRequestId: key, messages: [] };
       ws.tasks.push(item);
     }
-    await configure(tx, item.conversationId! as ConversationId, { model: this.engine.agentOptions?.model ?? this.engine.modelConnection.model, extensions: [this.assistantExtension] });
+    item.archivedAt = null;
+    await configure(tx, item.conversationId! as ConversationId, { model: this.engine.agentOptions?.model ?? this.engine.modelConnection.model, extensions: [this.engine.assistant.extension] });
     const taskId = await tx.createTask(this.share, { key, generation: state.settings.generation, predecessor: ws.assistantQueueTail ?? null }, { ownership: { kind: 'conversation' }, background: true });
     item.durableId = taskId; item.status = 'queued'; item.error = null; item.lastRequestId = key; ws.assistantQueueTail = taskId; ws.revision++;
     state.runs.push({ key, taskId, at: this.now }); state.runs = state.runs.slice(-100);
@@ -259,8 +263,13 @@ export class Proactive {
     if (stop) await this.stopModel();
   }
   private async stopModel() {
-    const works = (await this.engine.snapshot()).tasks.filter(w => (w.id === healthConversationId || w.healthContext) && activeStatuses.includes(w.status));
+    const state = await this.engine.snapshot();
+    const works = state.tasks.filter(w => w.healthContext && activeStatuses.includes(w.status));
     await Promise.all(works.map(work => this.engine.assistant.abort(work)));
+    const main = state.tasks.find(w => w.id === mainConversationId);
+    if (main?.healthContext) {
+      await this.engine.startNewTopic('已关闭健康分析，后续对话不再包含历史健康数据', { force: true, preserveProject: true });
+    }
   }
 }
 

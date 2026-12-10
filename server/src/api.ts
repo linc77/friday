@@ -36,7 +36,7 @@ export function createAPI(engine: Engine, auth: Auth, agents = discoverAgents) {
   app.use('*', (c, next) =>
     c.req.path === '/api/idea-images'
       ? imageLimit(c, next)
-      : c.req.path.startsWith('/api/ideas') || c.req.path.startsWith('/api/tasks')
+      : c.req.path.startsWith('/api/ideas') || c.req.path.startsWith('/api/tasks') || c.req.path.startsWith('/api/session')
         ? noteLimit(c, next)
         : normalLimit(c, next),
   );
@@ -363,6 +363,33 @@ export function createAPI(engine: Engine, auth: Auth, agents = discoverAgents) {
     return c.json(memory);
   });
   app.delete('/api/memories/:id', async c => { await engine.mutate(s => { s.memories = s.memories.filter(m => m.id !== c.req.param('id')); }); return c.json({ ok: true }); });
+
+  // Single main session endpoints
+  app.post('/api/session/message', async c => {
+    const body = await c.req.json();
+    const attached = await images.validate(body.images);
+    const prompt = promptText(body.text ?? body.prompt, attached);
+    const requestId = text(body.requestId, '请求 ID', 100);
+    const projectId = body.projectId ? text(body.projectId, '项目 ID', 80) : null;
+    const ideaId = typeof body.ideaId === 'string' ? body.ideaId : undefined;
+    const id = await engine.createTask({ prompt, images: attached, projectId, mode: 'auto', agent: 'friday', requestId, ideaId });
+    return c.json({ id });
+  });
+
+  app.post('/api/session/new-topic', async c => {
+    const body = await c.req.json().catch(() => ({}));
+    const label = typeof body.label === 'string' && body.label.trim() ? body.label.trim().slice(0, 60) : '新话题';
+    return c.json(await engine.startNewTopic(label));
+  });
+
+  app.put('/api/session/workspace', async c => {
+    const body = await c.req.json();
+    const projectId = body.projectId === null || body.projectId === undefined || body.projectId === ''
+      ? null
+      : text(body.projectId, '项目 ID', 80);
+    await engine.setMainWorkspace(projectId);
+    return c.json({ ok: true });
+  });
 
   // Conversations & Pi delegations
   app.post('/api/tasks', async c => {

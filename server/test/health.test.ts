@@ -92,7 +92,13 @@ test('A daily background routine shares without model consent, delivers once, an
     await until(async () => (await h.engine.snapshot()).tasks[0]?.status === 'completed' && (await h.engine.snapshot()).tasks[0].messages!.length === before! + 1);
     await h.call('/api/health/share', { requestId: 'manual' });
     assert.equal((await h.engine.snapshot()).tasks[0].messages?.length, before! + 1);
-    await assert.rejects(h.engine.createTask({ prompt: '分析一下', projectId: null, mode: 'auto', requestId: 'reply', continueId: healthConversationId }), /允许模型分析/);
+    // Main session remains usable without exposing local-only health numbers to the model.
+    h.faux.setResponses([ctx => {
+      assert.doesNotMatch(JSON.stringify(ctx), /7400/);
+      return fauxAssistantMessage('我在，普通对话正常可用。');
+    }]);
+    await h.engine.createTask({ prompt: '你好', projectId: null, mode: 'auto', requestId: 'reply-main', continueId: healthConversationId });
+    await until(async () => (await h.engine.snapshot()).tasks[0]?.status === 'completed' && (await h.engine.snapshot()).tasks[0].result === '我在，普通对话正常可用。');
   } finally { await h.cleanup(); }
 });
 
@@ -157,7 +163,15 @@ test('Model analysis uses real synced evidence, hides system triggers, and prese
     assert.equal((await h.engine.snapshot()).tasks[0].conversationId, work.conversationId); assert.equal(h.faux.state.callCount, 2);
     await h.call('/api/health/connection', { enabled: false }, h.phone.token, 'PUT');
     assert.deepEqual((await h.call('/api/health')).body.sources[0].days, []);
-    await assert.rejects(h.engine.createTask({ prompt: '继续', projectId: null, mode: 'auto', requestId: 'after-revoke', continueId: work.id }), /允许模型分析/);
+    const afterRevoke = (await h.engine.snapshot()).tasks[0];
+    assert.notEqual(afterRevoke.conversationId, work.conversationId);
+    assert.equal(afterRevoke.healthContext, false);
+    h.faux.setResponses([ctx => {
+      assert.doesNotMatch(JSON.stringify(ctx), /7400/);
+      return fauxAssistantMessage('已隔离历史健康数据，可以继续正常聊天。');
+    }]);
+    await h.engine.createTask({ prompt: '继续聊点别的', projectId: null, mode: 'auto', requestId: 'after-revoke', continueId: work.id });
+    await until(async () => (await h.engine.snapshot()).tasks[0]?.status === 'completed' && (await h.engine.snapshot()).tasks[0].result === '已隔离历史健康数据，可以继续正常聊天。');
   } finally { await h.cleanup(); }
 });
 
@@ -240,8 +254,17 @@ test('Friday can persist a daily health agreement from chat without granting mod
     await until(async () => (await h.engine.snapshot()).tasks.find(t => t.id === id)?.status === 'completed');
     assert.equal((await h.engine.snapshot()).tasks.find(t => t.id === id)?.healthContext, true);
     const afterRead = (await h.engine.proactive.state()).settings;
+    const beforeRevokeConvId = (await h.engine.snapshot()).tasks.find(t => t.id === id)?.conversationId;
     await h.call('/api/health/settings', { ...afterRead, modelConsent: false }, h.phone.token, 'PUT');
-    await assert.rejects(h.engine.createTask({ prompt: '继续', projectId: null, mode: 'auto', requestId: 'after-read-revoked', continueId: id }), /此对话包含健康数据/);
+    const rotated = (await h.engine.snapshot()).tasks.find(t => t.id === id)!;
+    assert.notEqual(rotated.conversationId, beforeRevokeConvId);
+    assert.equal(rotated.healthContext, false);
+    h.faux.setResponses([ctx => {
+      assert.doesNotMatch(JSON.stringify(ctx).replaceAll('\\', ''), /"steps"\s*:\s*7400/);
+      return fauxAssistantMessage('可以继续正常聊天。');
+    }]);
+    await h.engine.createTask({ prompt: '继续', projectId: null, mode: 'auto', requestId: 'after-read-revoked', continueId: id });
+    await until(async () => (await h.engine.snapshot()).tasks.find(t => t.id === id)?.status === 'completed' && (await h.engine.snapshot()).tasks.find(t => t.id === id)?.result === '可以继续正常聊天。');
   } finally { await h.cleanup(); }
 });
 

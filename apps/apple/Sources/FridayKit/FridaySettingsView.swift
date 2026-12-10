@@ -4,6 +4,8 @@ import SwiftUI
 enum FridaySettingsSection: String, CaseIterable, Identifiable {
     case general = "通用"
     case appearance = "外观"
+    case workspaces = "Workspace"
+    case memories = "记忆"
     case providers = "Providers"
     case health = "健康与主动分享"
     case devices = "设备管理"
@@ -14,6 +16,8 @@ enum FridaySettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "slider.horizontal.3"
         case .appearance: "circle.lefthalf.filled"
+        case .workspaces: "folder"
+        case .memories: "sparkles"
         case .providers: "cpu"
         case .health: "heart.text.square"
         case .devices: "laptopcomputer.and.iphone"
@@ -24,6 +28,8 @@ enum FridaySettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "通用 Friday Workspace 默认 工作目录 文件 路径 语言 中文 英文 General Language"
         case .appearance: "外观 主题 系统 浅色 深色 字体 字号 正文 代码 布局 配色 高亮 Appearance Theme"
+        case .workspaces: "Workspace 项目 目录 工作区 背景 约定 Projects Directory"
+        case .memories: "记忆 长期记忆 偏好 习惯 背景 Memory Memories Preferences"
         case .providers: "Providers 模型服务 供应商 Base URL API 密钥 Friday DeepSeek Pi 编码 模型 推理 网页搜索 联网 搜索 Tavily Web Search"
         case .health: "健康 主动 分享 睡眠 步数 心率 推送 通知 APNs Health Proactive Notifications"
         case .devices: "设备管理 iPhone Mac 主机 连接 配对码 访问 撤销 重新连接 Devices Connection"
@@ -50,6 +56,8 @@ struct FridaySettingsView: View {
                 switch selection {
                 case .general: GeneralSettingsView(store: store)
                 case .appearance: AppearanceSettingsView()
+                case .workspaces: ProjectsView(store: store)
+                case .memories: MemoriesView(store: store)
                 case .providers: ProvidersView(store: store)
                 case .health: HealthSettingsView(store: store)
                 case .devices: ConnectionView(store: store)
@@ -90,7 +98,7 @@ struct FridaySettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     navigationGroup("通用", sections: [.general, .appearance])
-                    navigationGroup("Friday", sections: [.providers, .health])
+                    navigationGroup("Friday", sections: [.workspaces, .memories, .providers, .health])
                     navigationGroup("连接与同步", sections: [.devices])
                     if filteredSections.isEmpty {
                         Text(friday: "没有匹配的设置")
