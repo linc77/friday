@@ -16,6 +16,8 @@
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
     <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>friday</string></array></dict></array>
     <key>NSHealthShareUsageDescription</key><string>读取你选择的睡眠、步数、活动能量、静息心率和运动分钟，与你的 Friday 主机同步，用于每天的健康分享。</string>
+    <key>NSMicrophoneUsageDescription</key><string>用于按住说话与 Friday 语音对话。</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>用于将你说的话实时转为文字发送给 Friday。</string>
     <key>FridayPushEnabled</key><false/>
     <key>UTExportedTypeDeclarations</key><array><dict>
         <key>UTTypeIdentifier</key><string>dev.friday.task-sidebar-row</string>

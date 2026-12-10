@@ -123,7 +123,7 @@ struct FridayMobileSplitShell<Sidebar: View, Detail: View>: View {
                 sidebar()
                     .frame(width: layout.sidebarWidth)
                     .frame(maxHeight: .infinity)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .background { FridayChatBackgroundView(fallback: Color(uiColor: .secondarySystemGroupedBackground)).ignoresSafeArea() }
                     .transition(.move(edge: .leading).combined(with: .opacity))
                 Divider()
             }

@@ -38,12 +38,17 @@ export function assistantTranscript(entries: readonly EntryRecord[], live?: Live
     const tools: AssistantTool[] = message.role === 'assistant'
       ? message.content.filter(part => part.type === 'toolCall').map(part => ({ id: part.id, name: part.name, status: streaming ? 'preparing' : 'pending' })) : [];
     for (const tool of tools) calls.set(tool.id, tool);
+    const at = typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) && message.timestamp > 0
+      ? new Date(message.timestamp).toISOString()
+      : undefined;
     if (text || thinking || tools.length) messages.push({ id, role: message.role, text,
+      ...(at ? { at } : {}),
       ...(thinking ? { thinking } : {}), ...(tools.length ? { tools } : {}), ...(streaming ? { streaming: true } : {}) });
   };
   for (const entry of entries) {
     if (entry.kind === 'friday.health-share' && typeof entry.data === 'object' && entry.data && 'text' in entry.data && typeof entry.data.text === 'string') {
-      messages.push({ id: String(entry.id), role: 'assistant', text: entry.data.text.slice(-80_000) });
+      const at = 'at' in entry.data && typeof entry.data.at === 'string' ? entry.data.at : undefined;
+      messages.push({ id: String(entry.id), role: 'assistant', text: entry.data.text.slice(-80_000), ...(at ? { at } : {}) });
     }
     if (entry.kind === 'friday.proactive') continue;
     (entry.model ?? []).forEach((message, index) => {

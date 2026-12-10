@@ -117,8 +117,9 @@ export class Proactive {
               return { status: 'terminal', outcome: { status: 'completed', result: { status: 'cancelled' } } };
             }
             if (!modelUsed) {
-              const entry = await tx.appendEntry(item.conversationId! as ConversationId, { kind: 'friday.health-share', data: { text, key: task.input.key } });
-              item.messages ??= []; item.messages.push({ id: String(entry.id), role: 'assistant', text, at: new Date(this.now).toISOString() });
+              const at = new Date(this.now).toISOString();
+              const entry = await tx.appendEntry(item.conversationId! as ConversationId, { kind: 'friday.health-share', data: { text, key: task.input.key, at } });
+              item.messages ??= []; item.messages.push({ id: String(entry.id), role: 'assistant', text, at });
               item.messages = item.messages.slice(-100);
             }
             item.status = 'completed'; item.result = text; item.updatedAt = new Date(this.now).toISOString(); item.error = null;

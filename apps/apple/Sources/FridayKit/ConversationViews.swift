@@ -14,6 +14,8 @@ struct NewConversationView: View {
     @FocusState private var focused: Bool
     #if os(iOS)
     @Environment(\.fridayMobileLayout) private var mobileLayout
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var voiceRecorder = MobileVoiceRecorder()
     #endif
     private var canSend: Bool { !sending && store.connected && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var body: some View {
@@ -33,12 +35,33 @@ struct NewConversationView: View {
             .modifier(FridayHiddenTopScrollEdge())
             .modifier(FridayMobileTopFade(inset: topInset))
         }
-        .background(FridayTheme.conversationCanvas)
+        .background { FridayChatBackgroundView().ignoresSafeArea() }
         .fridayMobileBottomBar {
-            FridayMobileComposerDock(notice: error ?? store.error) {
-                FridayMobileComposer(message: $draft, placeholder: "告诉 Friday 你想做什么…", sending: sending, disabled: !canSend, send: send)
+            FridayMobileComposerDock(
+                notice: voiceRecorder.errorMessage ?? error ?? store.error,
+                hideSurface: voiceRecorder.isRecording
+            ) {
+                FridayMobileComposer(
+                    message: $draft,
+                    placeholder: "点击输入或按住说话…",
+                    sending: sending,
+                    disabled: !canSend,
+                    voiceRecorder: voiceRecorder,
+                    onVoiceSend: { spoken in sendPrompt(spoken) },
+                    send: send
+                )
             }
         }
+        .overlay(alignment: .bottom) {
+            if voiceRecorder.isRecording {
+                MobileVoiceRecordingOverlay(
+                    levels: voiceRecorder.levels,
+                    isCancelling: voiceRecorder.isCancelling
+                )
+                .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: voiceRecorder.isRecording)
         .onChange(of: draft) { _, _ in if !sending { requestId = UUID().uuidString } }
         #else
         VStack {
@@ -62,7 +85,7 @@ struct NewConversationView: View {
             }.frame(maxWidth: reading.contentWidth).padding(28)
             Spacer(minLength: 80)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(FridayTheme.conversationCanvas)
+        .background { FridayChatBackgroundView().ignoresSafeArea() }
         .onAppear { focused = true }
         .onChange(of: draft) { _, _ in if !sending { requestId = UUID().uuidString } }
         #endif
@@ -79,6 +102,22 @@ struct NewConversationView: View {
             sending = false
         }
     }
+
+    #if os(iOS)
+    private func sendPrompt(_ prompt: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !sending, store.connected else { return }
+        sending = true; error = nil; voiceRecorder.errorMessage = nil
+        let reqId = UUID().uuidString
+        Task {
+            do {
+                let id = try await store.createTask(prompt: trimmed, requestId: reqId)
+                onCreated(id)
+            } catch { self.error = error.localizedDescription }
+            sending = false
+        }
+    }
+    #endif
 }
 
 extension View {

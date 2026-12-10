@@ -94,7 +94,7 @@ struct ConversationSidebar: View {
         }
         .frame(width: 240)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(FridayTheme.canvas)
+        .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
         .sheet(item: $renaming) { item in
             VStack(alignment: .leading, spacing: 14) {
                 Text(friday: "重命名对话").font(.headline)

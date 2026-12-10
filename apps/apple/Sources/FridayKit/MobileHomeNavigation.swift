@@ -28,7 +28,20 @@ extension View {
     }
 
     func fridayMobileBottomBar<Bar: View>(@ViewBuilder content: () -> Bar) -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0, content: content)
+        modifier(FridayMobileBottomBarModifier(bar: content()))
+    }
+}
+
+private struct FridayMobileBottomBarModifier<Bar: View>: ViewModifier {
+    @Environment(\.fridayMobileLayout) private var layout
+    let bar: Bar
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+            // When the system relocates the tab bar into a vertical rail, let the floating bar
+            // align directly with the physical bottom margin while preserving keyboard avoidance.
+            .ignoresSafeArea(.container, edges: layout.hasVerticalBar ? .bottom : [])
     }
 }
 

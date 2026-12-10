@@ -11,8 +11,9 @@ Friday is a personal agent with a resident TypeScript service and native Swift c
 - Run the smallest relevant checks. Run TypeScript checks when types or public interfaces change. For cross-module changes, `pnpm check` is appropriate; explain expansion first.
 - Never put credentials, local runtime state, or transcripts in Git.
 
-## iOS 模拟器
+## iOS 真机与模拟器
 
+- 每次完成 iOS 改动后，自动检测已连接的 iOS 真机（如通过 `xcrun devicectl`）；若已连接，自动使用 `FridayPersonal` scheme（复用本机未入库的 `apps/ios/FridayPersonal.local.xcconfig`）构建并安装到真机；若未检测到已连接的 iOS 真机，直接告知用户，不要自动回退到模拟器。
 - 只有用户主动明确要求打开 iOS 模拟器查看效果时，才可以打开；不得为了 UI 验证、截图或查看效果而自行启动模拟器。
 
 ## 图标与动效
@@ -24,7 +25,7 @@ Friday is a personal agent with a resident TypeScript service and native Swift c
 
 ## 界面验收
 
-- UI 改动完成后默认只做差异检查，不自动编译、构建或打开应用；等用户明确要求时再统一构建，由用户亲自检查效果。
+- macOS UI 改动完成后默认只做差异检查，不自动编译、构建或打开应用；等用户明确要求时再统一构建，由用户亲自检查效果（iOS 改动按上方“iOS 真机与模拟器”约定自动安装到已连接真机）。
 - 不主动采集窗口、截图、读取无障碍树或执行自动界面复核；只有用户明确要求时才进行。此约定优先于此前的一次真实窗口检查要求。
 
 ## 开发构建命名

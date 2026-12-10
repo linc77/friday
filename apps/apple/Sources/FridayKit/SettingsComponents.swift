@@ -37,9 +37,9 @@ struct SettingsPage<Content: View>: View {
         }
         .foregroundStyle(FridayTheme.foreground)
         #if os(macOS)
-        .background(FridayTheme.canvas)
+        .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
         #else
-        .background(FridayTheme.surface)
+        .background { FridayChatBackgroundView(fallback: FridayTheme.surface).ignoresSafeArea() }
         #endif
     }
 }
@@ -48,10 +48,32 @@ struct SettingsGroup<Content: View>: View {
     let title: String
     private let content: Content
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
+    @FridayPreference(FridayPreferenceKeys.chatBackground) private var chatBackground: FridayChatBackground = .morningMist
 
     init(_ title: String, @ViewBuilder content: () -> Content) {
         self.title = title
         self.content = content()
+    }
+
+    private var isDark: Bool {
+        switch FridayPalette.shared.appearance {
+        case .light: false
+        case .dark, .midnight: true
+        case .system: colorScheme == .dark
+        }
+    }
+
+    private var groupFill: Color {
+        if chatBackground.hasWallpaper {
+            if isDark {
+                return FridayTheme.isMidnight
+                    ? FridayTheme.color(0x252731).opacity(0.88)
+                    : Color(white: 0.16).opacity(0.88)
+            }
+            return Color.white.opacity(0.88)
+        }
+        return FridayTheme.surface
     }
 
     var body: some View {
@@ -59,7 +81,7 @@ struct SettingsGroup<Content: View>: View {
             Text(fridayString: title).font(.system(size: 13, weight: .medium))
             VStack(alignment: .leading, spacing: 0) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(FridayTheme.surface)
+                .background(groupFill)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay {
                     RoundedRectangle(cornerRadius: 12)

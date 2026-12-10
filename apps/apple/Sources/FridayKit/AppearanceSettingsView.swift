@@ -14,7 +14,7 @@ struct AppearanceSettingsView: View {
     @FridayPreference(FridayPreferenceKeys.appearance) private var appearance: FridayAppearance = .system
 
     var body: some View {
-        SettingsPage(title: "外观", subtitle: "调整主题、Friday 形象、字体、内容宽度和代码配色。") {
+        SettingsPage(title: "外观", subtitle: "调整主题、界面背景、Friday 形象、字体、内容宽度和代码配色。") {
             VStack(alignment: .leading, spacing: 16) {
                 Text(friday: "界面主题").font(.system(size: 13, weight: .medium))
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 16)], spacing: 20) {
@@ -44,10 +44,110 @@ struct AppearanceSettingsView: View {
                 Text(friday: "选择“系统”时，外观会跟随系统的浅色或深色模式。")
                     .font(.system(size: 12)).foregroundStyle(FridayTheme.secondaryText)
             }
+            ChatBackgroundSettings()
             FridayAvatarSettings()
             ReadingAppearanceControls()
 
         }
+    }
+}
+
+private struct ChatBackgroundSettings: View {
+    @FridayPreference(FridayPreferenceKeys.chatBackground) private var chatBackground: FridayChatBackground = .morningMist
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool {
+        switch FridayPalette.shared.appearance {
+        case .light: false
+        case .dark, .midnight: true
+        case .system: colorScheme == .dark
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(friday: "界面背景").font(.system(size: 13, weight: .medium))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 14)], spacing: 16) {
+                ForEach(FridayChatBackground.allCases) { option in
+                    Button { chatBackground = option } label: {
+                        VStack(spacing: 10) {
+                            ChatBackgroundPreview(option: option, isDark: isDark)
+                                .frame(height: 92)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .strokeBorder(FridayTheme.separator.opacity(0.6), lineWidth: 0.5)
+                                }
+                                .padding(4)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 16)
+                                        .strokeBorder(chatBackground == option ? FridayTheme.accent : .clear, lineWidth: 2)
+                                }
+                            Text(fridayString: option.title)
+                                .font(.system(size: 13, weight: chatBackground == option ? .semibold : .regular))
+                                .foregroundStyle(chatBackground == option ? FridayTheme.foreground : FridayTheme.secondaryText)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(FridaySymbolButtonStyle())
+                    .accessibilityLabel(Text(fridayString: option.title))
+                    .accessibilityAddTraits(chatBackground == option ? .isSelected : [])
+                }
+            }
+            Text(friday: "背景会应用到全部页面，并自动适配浅色与深色外观。")
+                .font(.system(size: 12))
+                .foregroundStyle(FridayTheme.secondaryText)
+        }
+    }
+}
+
+private struct ChatBackgroundPreview: View {
+    let option: FridayChatBackground
+    let isDark: Bool
+
+    var body: some View {
+        ZStack {
+            FridayChatBackgroundView(override: option)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Spacer(minLength: 26)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(userBubbleFill)
+                        .frame(width: 44, height: 14)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(isDark ? Color.white.opacity(0.65) : Color.black.opacity(0.55))
+                        .frame(width: 50, height: 4)
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(isDark ? Color.white.opacity(0.32) : Color.black.opacity(0.26))
+                        .frame(width: 34, height: 4)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
+                .background(assistantBubbleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .shadow(color: .black.opacity(option.hasWallpaper && !isDark ? 0.06 : 0), radius: 3, y: 1)
+            }
+            .padding(11)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var assistantBubbleFill: Color {
+        if option.hasWallpaper {
+            return isDark ? Color(white: 0.17).opacity(0.92) : Color.white.opacity(0.92)
+        }
+        return FridayTheme.conversationAssistantBackground
+    }
+
+    private var userBubbleFill: Color {
+        if option.hasWallpaper {
+            return isDark
+                ? Color(red: 0.22, green: 0.31, blue: 0.48).opacity(0.92)
+                : Color(red: 0.84, green: 0.91, blue: 1.0).opacity(0.92)
+        }
+        return FridayTheme.accent.opacity(0.14)
     }
 }
 

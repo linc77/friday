@@ -106,7 +106,7 @@ struct FridaySettingsView: View {
         .padding(.bottom, 16)
         .frame(width: 220)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(FridayTheme.canvas)
+        .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
     }
 
     @ViewBuilder private func navigationGroup(_ title: String, sections: [FridaySettingsSection]) -> some View {
