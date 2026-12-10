@@ -97,6 +97,7 @@ struct MobileSettingsSidebar: View {
                 .padding(.vertical, 8)
             }
         }
+        .background { FridayChatBackgroundView(fallback: Color(uiColor: .secondarySystemGroupedBackground)).ignoresSafeArea() }
     }
 }
 #endif

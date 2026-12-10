@@ -100,7 +100,13 @@ struct FridayMobileNavigationRow: View {
 /// Shared insets for the unified home dock and standalone detail composers.
 enum FridayMobileDockMetrics {
     static let horizontalInset: CGFloat = 14
-    static let inputHeight: CGFloat = 48
+    static let inputHeight: CGFloat = 44
+    static let compactHeight: CGFloat = 32
+
+    static func compactWidth(availableWidth: CGFloat) -> CGFloat {
+        guard availableWidth > 0 else { return 96 }
+        return min(availableWidth, 96)
+    }
 }
 
 /// One native material layer; no decorative outline or interactive outer lens.

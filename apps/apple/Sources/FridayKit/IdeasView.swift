@@ -94,7 +94,7 @@ struct InboxView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(FridayTheme.canvas)
+                        .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
                         .navigationTitle("")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
@@ -134,7 +134,7 @@ struct InboxView: View {
                                 creating = false
                             })
                             .id(selected?.id ?? "new")
-                            .background(FridayTheme.canvas)
+                            .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
                             .navigationTitle("")
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar(.hidden, for: .tabBar)
@@ -153,7 +153,7 @@ struct InboxView: View {
             }
             #endif
         }
-        .background(FridayTheme.canvas)
+        .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
         #if os(macOS)
         .onDisappear { composer.close() }
         #endif

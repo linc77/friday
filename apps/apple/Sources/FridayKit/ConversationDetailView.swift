@@ -19,8 +19,13 @@ struct ConversationDetailView: View {
     @State private var followingEnd = true
     @State private var scrollRequest = 0
     @FocusState private var composerFocused: Bool
+    @Environment(\.locale) private var locale
     #if os(iOS)
     @Environment(\.fridayMobileLayout) private var mobileLayout
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var composerCollapsed = false
+    @State private var composerFocusTrigger = 0
+    @State private var voiceRecorder = MobileVoiceRecorder()
     #endif
 
     private var task: WorkItem? { store.mainConversation }
@@ -66,7 +71,7 @@ struct ConversationDetailView: View {
             transcriptArea()
             macComposer
         }
-        .background(FridayTheme.conversationCanvas)
+        .background { FridayChatBackgroundView().ignoresSafeArea() }
         #else
         GeometryReader { geometry in
             let topInset = mobileLayout.usesTopSafeAreaFade ? geometry.safeAreaInsets.top : 0
@@ -75,33 +80,41 @@ struct ConversationDetailView: View {
                 .modifier(FridayHiddenTopScrollEdge())
                 .modifier(FridayMobileTopFade(inset: topInset))
         }
-        .background(FridayTheme.conversationCanvas)
+        .background { FridayChatBackgroundView().ignoresSafeArea() }
         .fridayMobileBottomBar {
-            FridayMobileComposerDock(notice: sendError ?? store.error) {
-                VStack(spacing: 6) {
-                    if let task, task.active {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(fridayString: activityLabel(task))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button(friday: "停止") { Task { await store.cancelTask(task.id) } }
-                                .buttonStyle(FridayButtonStyle(compact: true))
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 4)
-                    }
-                    FridayMobileComposer(
-                        message: $message,
-                        placeholder: task == nil ? "告诉 Friday 你想做什么…" : "继续告诉 Friday…",
-                        sending: sending,
-                        disabled: !canSend,
-                        send: send
-                    )
+            FridayMobileComposerDock(
+                notice: voiceRecorder.errorMessage ?? sendError ?? store.error,
+                hideSurface: voiceRecorder.isRecording,
+                collapsed: $composerCollapsed,
+                compactPlaceholder: "Friday",
+                onExpandTap: {
+                    if task?.active != true { composerFocusTrigger += 1 }
                 }
+            ) {
+                FridayMobileComposer(
+                    message: $message,
+                    placeholder: "点击输入或按住说话…",
+                    sending: sending,
+                    disabled: !canSend,
+                    isBusy: task?.active == true,
+                    focusTrigger: composerFocusTrigger,
+                    voiceRecorder: voiceRecorder,
+                    onVoiceSend: { spoken in sendVoice(text: spoken) },
+                    onStop: { if let task { Task { await store.cancelTask(task.id) } } },
+                    send: send
+                )
             }
         }
+        .overlay(alignment: .bottom) {
+            if voiceRecorder.isRecording {
+                MobileVoiceRecordingOverlay(
+                    levels: voiceRecorder.levels,
+                    isCancelling: voiceRecorder.isCancelling
+                )
+                .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: voiceRecorder.isRecording)
         #endif
     }
 
@@ -215,17 +228,26 @@ struct ConversationDetailView: View {
 
     private func transcriptArea(topInset: CGFloat = 0) -> some View {
         let messages = task.map(displayMessages) ?? []
+        let rows = ChatMessageTimestamp.annotate(messages, fallbackFirstAt: task?.createdAt, locale: locale)
         let scrollSignature = "\(messages.count):\(messages.last?.text.count ?? 0):\(delegatedTasks.count):\(delegatedTasks.last?.events.count ?? 0):\(task?.pendingApprovals.count ?? 0):\(task?.status ?? "empty")"
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         if messages.isEmpty && delegatedTasks.isEmpty {
                             PageHeading(title: "想到什么，直接说。", subtitle: "一个想法，一件想推进的事。")
                                 .padding(.top, 36)
                         } else {
-                            ForEach(messages) { item in
-                                MessageBubbleView(store: store, message: item, workspacePath: task?.cwd ?? "")
+                            ForEach(rows) { row in
+                                if let timestamp = row.timestampLabel {
+                                    Text(verbatim: timestamp)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(FridayTheme.secondaryText.opacity(0.9))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.top, 4)
+                                        .padding(.bottom, 2)
+                                }
+                                MessageBubbleView(store: store, message: row.message, workspacePath: task?.cwd ?? "")
                             }
 
                             if !delegatedTasks.isEmpty {
@@ -244,14 +266,9 @@ struct ConversationDetailView: View {
                                 ApprovalCardView(store: store, taskId: task.id, approval: approval)
                             }
 
-                            if task.active && task.pendingApprovals.isEmpty {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text(fridayString: activityLabel(task))
-                                        .font(.callout)
-                                        .foregroundStyle(FridayTheme.secondaryText)
-                                }
-                                .padding(.vertical, 4)
+                            if task.active && task.pendingApprovals.isEmpty,
+                               let statusMode = assistantStatusMode(task, messages: messages) {
+                                AssistantStatusBubbleView(mode: statusMode)
                             }
 
                             if let error = task.error, !error.isEmpty {
@@ -271,7 +288,11 @@ struct ConversationDetailView: View {
 
                         Color.clear.frame(height: 1).id("conversation-bottom")
                     }
+                    #if os(iOS)
+                    .padding(.horizontal, 10)
+                    #else
                     .padding(.horizontal, 24)
+                    #endif
                     .padding(.top, topInset + 20)
                     .padding(.bottom, 24)
                     .frame(maxWidth: reading.contentWidth)
@@ -279,6 +300,10 @@ struct ConversationDetailView: View {
                 }
                 #if os(iOS)
                 .scrollDismissesKeyboard(.interactively)
+                .fridayMobileScrollCollapse(
+                    collapsed: $composerCollapsed,
+                    enabled: canCollapseComposer(task)
+                )
                 #endif
                 .onChange(of: scrollSignature) { _, _ in
                     if followingEnd {
@@ -432,6 +457,9 @@ struct ConversationDetailView: View {
         sending = true
         sendError = nil
         followingEnd = true
+        #if os(iOS)
+        composerCollapsed = false
+        #endif
         Task {
             do {
                 _ = try await store.sendMainMessage(text: text, requestId: reqId, images: attached)
@@ -446,45 +474,377 @@ struct ConversationDetailView: View {
         }
     }
 
+    #if os(iOS)
+    private func sendVoice(text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, store.connected, !sending, task?.active != true else { return }
+        let reqId = UUID().uuidString
+        sending = true
+        sendError = nil
+        voiceRecorder.errorMessage = nil
+        followingEnd = true
+        composerCollapsed = false
+        Task {
+            do {
+                _ = try await store.sendMainMessage(text: trimmed, requestId: reqId, images: [])
+                scrollRequest += 1
+            } catch {
+                sendError = error.localizedDescription
+            }
+            sending = false
+        }
+    }
+
+    private func canCollapseComposer(_ task: WorkItem?) -> Bool {
+        task?.active != true
+            && !sending
+            && !voiceRecorder.isRecording
+            && voiceRecorder.errorMessage == nil
+            && sendError == nil
+            && store.error == nil
+            && message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    #endif
+
     private func displayMessages(_ task: WorkItem) -> [ChatMessage] {
-        if let messages = task.messages, !messages.isEmpty { return messages }
-        var fallback: [ChatMessage] = []
-        if !task.prompt.isEmpty {
-            fallback.append(ChatMessage(id: "prompt-\(task.id)", role: "user", text: task.prompt, at: task.createdAt))
+        let rawMessages: [ChatMessage]
+        if let messages = task.messages, !messages.isEmpty {
+            rawMessages = messages
+        } else {
+            var fallback: [ChatMessage] = []
+            if !task.prompt.isEmpty {
+                fallback.append(ChatMessage(id: "prompt-\(task.id)", role: "user", text: task.prompt, at: task.createdAt))
+            }
+            if !task.result.isEmpty {
+                fallback.append(ChatMessage(id: "result-\(task.id)", role: "assistant", text: task.result, at: task.updatedAt))
+            }
+            rawMessages = fallback
         }
-        if !task.result.isEmpty {
-            fallback.append(ChatMessage(id: "result-\(task.id)", role: "assistant", text: task.result, at: task.updatedAt))
+        return rawMessages.filter { message in
+            if message.role == "divider" { return true }
+            if message.role == "user" {
+                return !message.text.isEmpty || !(message.images?.isEmpty ?? true)
+            }
+            return !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        return fallback
+    }
+
+    private func assistantStatusMode(_ task: WorkItem, messages: [ChatMessage]) -> AssistantStatusMode? {
+        if let last = messages.last, last.role == "assistant" {
+            // While the assistant bubble itself is actively streaming text, avoid a duplicate status bubble.
+            if last.streaming == true, !last.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return nil
+            }
+            // After an interim reply bubble, show the typing dots while work continues.
+            return .typingDots
+        }
+        return .status(activityLabel(task))
     }
 
     private func activityLabel(_ task: WorkItem) -> String {
-        if task.status == "waiting" { return "等待你的确认…" }
-        guard let activity = task.assistantActivity else { return task.status == "queued" ? "排队中…" : "Friday 正在处理…" }
+        if task.status == "waiting" { return "等你确认" }
+        guard let activity = task.assistantActivity else { return "努力工作中" }
         switch activity.phase {
-        case "thinking": return "思考中…"
-        case "responding": return "回复中…"
-        case "tools":
-            switch activity.tool {
-            case "web_search": return "正在联网搜索…"
-            case "web_extract": return "正在读取网页…"
-            default: return activity.tool.map { "正在调用 \($0)…" } ?? "正在执行工具…"
-            }
-        case "preparingTool": return "准备调用工具…"
-        case "compacting": return "整理上下文…"
-        case "retrying": return "重试中…"
-        default: return "处理中…"
+        case "tools", "preparingTool": return "信息收集中"
+        case "thinking", "preparing": return "努力工作中"
+        case "responding": return "努力工作中"
+        case "compacting": return "整理思路中"
+        case "retrying": return "稍等一下"
+        default: return "努力工作中"
         }
+    }
+}
+
+private enum AssistantStatusMode: Equatable {
+    case status(String)
+    case typingDots
+}
+
+private struct AssistantStatusBubbleView: View {
+    let mode: AssistantStatusMode
+    @FridayPreference(FridayPreferenceKeys.chatBackground) private var chatBackground: FridayChatBackground = .morningMist
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    private var isDark: Bool {
+        switch FridayPalette.shared.appearance {
+        case .light: false
+        case .dark, .midnight: true
+        case .system: colorScheme == .dark
+        }
+    }
+
+    private var bubbleFill: Color {
+        if chatBackground.hasWallpaper {
+            if isDark {
+                return FridayTheme.isMidnight
+                    ? FridayTheme.color(0x252731).opacity(0.92)
+                    : Color(white: 0.16).opacity(0.92)
+            }
+            return Color.white.opacity(0.92)
+        }
+        return FridayTheme.conversationAssistantBackground
+    }
+
+    private var bubbleBorder: Color {
+        if isDark {
+            return Color.white.opacity(chatBackground.hasWallpaper ? 0.09 : 0.06)
+        }
+        return chatBackground.hasWallpaper
+            ? Color.white.opacity(0.75)
+            : Color.black.opacity(0.05)
+    }
+
+    private var bubbleShadow: Color {
+        chatBackground.hasWallpaper && !isDark ? Color.black.opacity(0.045) : .clear
+    }
+
+    var body: some View {
+        Group {
+            switch mode {
+            case .status(let label):
+                HStack(spacing: 6) {
+                    FridaySymbolImage(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(FridayTheme.secondaryText.opacity(pulse ? 0.95 : 0.45))
+                    Text(fridayString: label)
+                        .font(.subheadline)
+                        .foregroundStyle(FridayTheme.secondaryText)
+                }
+                .padding(.leading, 18)
+                .padding(.trailing, 14)
+                .padding(.vertical, 9)
+            case .typingDots:
+                HStack(spacing: 5) {
+                    ForEach(0..<3, id: \.self) { index in
+                        Circle()
+                            .fill(FridayTheme.secondaryText.opacity(dotOpacity(for: index)))
+                            .frame(width: 6, height: 6)
+                            .scaleEffect(dotScale(for: index))
+                            .animation(
+                                reduceMotion
+                                    ? nil
+                                    : .easeInOut(duration: 0.6)
+                                        .repeatForever(autoreverses: true)
+                                        .delay(Double(index) * 0.16),
+                                value: pulse
+                            )
+                    }
+                }
+                .padding(.leading, 20)
+                .padding(.trailing, 14)
+                .padding(.vertical, 12)
+            }
+        }
+        .background(bubbleFill, in: ChatBubbleShape(isUser: false))
+        .overlay {
+            ChatBubbleShape(isUser: false)
+                .stroke(bubbleBorder, lineWidth: 0.5)
+        }
+        .shadow(color: bubbleShadow, radius: 6, y: 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+
+    private func dotOpacity(for index: Int) -> Double {
+        if reduceMotion { return 0.55 }
+        return pulse ? 0.85 : 0.3
+    }
+
+    private func dotScale(for index: Int) -> CGFloat {
+        if reduceMotion { return 1 }
+        return pulse ? 1.05 : 0.78
+    }
+}
+
+private struct TimestampedMessage: Identifiable {
+    let message: ChatMessage
+    let timestampLabel: String?
+    var id: String { message.id }
+}
+
+private enum ChatMessageTimestamp {
+    static let groupGapSeconds: TimeInterval = 5 * 60
+
+    static func annotate(_ messages: [ChatMessage], fallbackFirstAt: String?, locale: Locale) -> [TimestampedMessage] {
+        let now = Date()
+        let calendar = Calendar.current
+        var lastShownDate: Date?
+        return messages.enumerated().map { index, message in
+            if message.role == "divider" {
+                lastShownDate = nil
+                return TimestampedMessage(message: message, timestampLabel: nil)
+            }
+            let date = resolvedDate(for: message)
+                ?? (index == 0 ? fallbackFirstAt.flatMap(parseISO) : nil)
+            var label: String?
+            if let date {
+                let shouldShow: Bool
+                if let previous = lastShownDate {
+                    let crossedDay = !calendar.isDate(previous, inSameDayAs: date)
+                    let exceededGap = abs(date.timeIntervalSince(previous)) >= groupGapSeconds
+                    shouldShow = crossedDay || exceededGap
+                } else {
+                    shouldShow = true
+                }
+                if shouldShow {
+                    label = format(date, now: now, calendar: calendar, locale: locale)
+                    lastShownDate = date
+                }
+            }
+            return TimestampedMessage(message: message, timestampLabel: label)
+        }
+    }
+
+    static func resolvedDate(for message: ChatMessage) -> Date? {
+        if let at = message.at, let date = parseISO(at) {
+            return date
+        }
+        // Fallback for assistant messages from older server snapshots whose ID encodes timestampMs:
+        // "friday-response:<taskId>:<timestampMs>:<index>"
+        let parts = message.id.split(separator: ":")
+        if parts.count >= 4, parts[0] == "friday-response",
+           let ms = Double(parts[parts.count - 2]), ms > 1_000_000_000_000 {
+            return Date(timeIntervalSince1970: ms / 1000)
+        }
+        return nil
+    }
+
+    private static func parseISO(_ value: String) -> Date? {
+        let keyFractional = "friday.iso8601.fractional"
+        let keyStandard = "friday.iso8601.standard"
+        let threadDict = Thread.current.threadDictionary
+        let fractional: ISO8601DateFormatter
+        if let cached = threadDict[keyFractional] as? ISO8601DateFormatter {
+            fractional = cached
+        } else {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            threadDict[keyFractional] = formatter
+            fractional = formatter
+        }
+        if let date = fractional.date(from: value) { return date }
+        let standard: ISO8601DateFormatter
+        if let cached = threadDict[keyStandard] as? ISO8601DateFormatter {
+            standard = cached
+        } else {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime]
+            threadDict[keyStandard] = formatter
+            standard = formatter
+        }
+        return standard.date(from: value)
+    }
+
+    private static func format(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        let isChinese = locale.identifier.lowercased().hasPrefix("zh")
+        let pattern: String
+        if isChinese {
+            pattern = sameYear ? "M月d日 EEE HH:mm" : "yyyy年M月d日 EEE HH:mm"
+        } else {
+            pattern = sameYear ? "MMM d, EEE HH:mm" : "yyyy MMM d, EEE HH:mm"
+        }
+        let cacheKey = "friday.chatTimestamp.\(locale.identifier).\(pattern)"
+        let threadDict = Thread.current.threadDictionary
+        let formatter: DateFormatter
+        if let cached = threadDict[cacheKey] as? DateFormatter {
+            formatter = cached
+        } else {
+            let f = DateFormatter()
+            f.locale = locale
+            f.calendar = calendar
+            f.timeZone = calendar.timeZone
+            f.dateFormat = pattern
+            threadDict[cacheKey] = f
+            formatter = f
+        }
+        return formatter.string(from: date)
     }
 }
 
 private struct MessageBubbleView: View {
     @ReadingPreferences private var reading: ReadingStyle
+    @FridayPreference(FridayPreferenceKeys.chatBackground) private var chatBackground: FridayChatBackground = .morningMist
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: FridayStore
     let message: ChatMessage
     let workspacePath: String
-    @State private var showThinking = false
-    @State private var showTools = false
+
+    private var isDark: Bool {
+        switch FridayPalette.shared.appearance {
+        case .light: false
+        case .dark, .midnight: true
+        case .system: colorScheme == .dark
+        }
+    }
+
+    private var assistantBubbleFill: Color {
+        if chatBackground.hasWallpaper {
+            if isDark {
+                return FridayTheme.isMidnight
+                    ? FridayTheme.color(0x252731).opacity(0.92)
+                    : Color(white: 0.16).opacity(0.92)
+            }
+            return Color.white.opacity(0.92)
+        }
+        return FridayTheme.conversationAssistantBackground
+    }
+
+    private var assistantBubbleBorder: Color {
+        if isDark {
+            return Color.white.opacity(chatBackground.hasWallpaper ? 0.09 : 0.06)
+        }
+        return chatBackground.hasWallpaper
+            ? Color.white.opacity(0.75)
+            : Color.black.opacity(0.05)
+    }
+
+    private var assistantBubbleShadow: Color {
+        chatBackground.hasWallpaper && !isDark ? Color.black.opacity(0.045) : .clear
+    }
+
+    private var userBubbleFill: Color {
+        if chatBackground.hasWallpaper {
+            return isDark
+                ? Color(red: 0.20, green: 0.29, blue: 0.45).opacity(0.92)
+                : Color(red: 0.85, green: 0.92, blue: 1.0).opacity(0.92)
+        }
+        return FridayTheme.accent.opacity(0.11)
+    }
+
+    private var userBubbleBorder: Color {
+        if isDark {
+            return Color.white.opacity(chatBackground.hasWallpaper ? 0.10 : 0.05)
+        }
+        return chatBackground.hasWallpaper ? Color.white.opacity(0.65) : .clear
+    }
+
+    private var userBubbleShadow: Color {
+        chatBackground.hasWallpaper && !isDark ? Color.black.opacity(0.035) : .clear
+    }
+
+    private var userLeadingMargin: CGFloat {
+        #if os(iOS)
+        36
+        #else
+        64
+        #endif
+    }
+
+    private var assistantTrailingMargin: CGFloat {
+        #if os(iOS)
+        6
+        #else
+        28
+        #endif
+    }
 
     var body: some View {
         if message.role == "divider" {
@@ -509,92 +869,42 @@ private struct MessageBubbleView: View {
                 if !message.text.isEmpty {
                     Text(verbatim: message.text)
                         .font(reading.bodyFont)
+                        .foregroundStyle(FridayTheme.foreground)
                         .textSelection(.enabled)
-                        .padding(.horizontal, 14)
+                        .padding(.leading, 14)
+                        .padding(.trailing, 18)
                         .padding(.vertical, 10)
-                        .background(FridayTheme.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 14))
+                        .background(userBubbleFill, in: ChatBubbleShape(isUser: true))
+                        .overlay {
+                            ChatBubbleShape(isUser: true)
+                                .stroke(userBubbleBorder, lineWidth: 0.5)
+                        }
+                        .shadow(color: userBubbleShadow, radius: 5, y: 2)
                 }
             }
+            .padding(.leading, userLeadingMargin)
+            #if os(iOS)
+            .padding(.trailing, -2)
+            #endif
             .frame(maxWidth: .infinity, alignment: .trailing)
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                if let thinking = message.thinking, !thinking.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button { showThinking.toggle() } label: {
-                            HStack(spacing: 6) {
-                                FridaySymbolImage(systemName: showThinking ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 10))
-                                Text(friday: "思考过程")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .foregroundStyle(FridayTheme.secondaryText)
-                        }
-                        .buttonStyle(FridaySymbolButtonStyle())
-                        if showThinking {
-                            Text(verbatim: thinking)
-                                .font(.caption)
-                                .foregroundStyle(FridayTheme.secondaryText)
-                                .textSelection(.enabled)
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
-                }
-
-                if let tools = message.tools, !tools.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button { showTools.toggle() } label: {
-                            HStack(spacing: 6) {
-                                FridaySymbolImage(systemName: showTools ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 10))
-                                Text(friday: "工具调用（\(tools.count)）")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .foregroundStyle(FridayTheme.secondaryText)
-                        }
-                        .buttonStyle(FridaySymbolButtonStyle())
-
-                        if showTools {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(tools) { tool in
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 6) {
-                                            Circle()
-                                                .fill(tool.status == "failed" ? Color.orange : (tool.status == "completed" ? FridayTheme.accent : Color.secondary))
-                                                .frame(width: 6, height: 6)
-                                            Text(verbatim: tool.name)
-                                                .font(.caption.monospaced().weight(.medium))
-                                            Spacer()
-                                            Text(verbatim: tool.status)
-                                                .font(.caption2)
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                        if let output = tool.output, !output.isEmpty {
-                                            Text(verbatim: String(output.prefix(600)))
-                                                .font(.caption2.monospaced())
-                                                .foregroundStyle(FridayTheme.secondaryText)
-                                                .lineLimit(6)
-                                                .textSelection(.enabled)
-                                        }
-                                    }
-                                    .padding(8)
-                                    .background(.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !message.text.isEmpty {
-                    AgentMarkdown(
-                        text: message.text,
-                        canOpenLocalFiles: true,
-                        workspacePath: workspacePath,
-                        isStreaming: message.streaming == true
-                    )
-                }
+        } else if !message.text.isEmpty {
+            AgentMarkdown(
+                text: message.text,
+                canOpenLocalFiles: true,
+                workspacePath: workspacePath,
+                isStreaming: message.streaming == true,
+                fitContentWidth: true
+            )
+            .padding(.leading, 21)
+            .padding(.trailing, 15)
+            .padding(.vertical, 11)
+            .background(assistantBubbleFill, in: ChatBubbleShape(isUser: false))
+            .overlay {
+                ChatBubbleShape(isUser: false)
+                    .stroke(assistantBubbleBorder, lineWidth: 0.5)
             }
+            .shadow(color: assistantBubbleShadow, radius: 6, y: 2)
+            .padding(.trailing, assistantTrailingMargin)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

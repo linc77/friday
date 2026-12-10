@@ -21,8 +21,30 @@ struct MobileIdeasView: View {
     let create: () -> Void
     let delete: (Idea) -> Void
     @FridayPreference("friday.mobileIdeasLayout") private var layout: MobileIdeasLayout = .list
+    @FridayPreference(FridayPreferenceKeys.chatBackground) private var chatBackground: FridayChatBackground = .morningMist
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @FocusState private var searching: Bool
+
+    private var isDark: Bool {
+        switch FridayPalette.shared.appearance {
+        case .light: false
+        case .dark, .midnight: true
+        case .system: colorScheme == .dark
+        }
+    }
+
+    private var noteCardBackground: Color {
+        if chatBackground.hasWallpaper {
+            if isDark {
+                return FridayTheme.isMidnight
+                    ? FridayTheme.color(0x252731).opacity(0.90)
+                    : Color(white: 0.16).opacity(0.90)
+            }
+            return Color.white.opacity(0.88)
+        }
+        return Color(uiColor: embeddedInSidebar ? .systemGroupedBackground : .secondarySystemGroupedBackground)
+    }
 
     private struct NoteSection: Identifiable {
         let id: String
@@ -84,7 +106,7 @@ struct MobileIdeasView: View {
                 }
             } else {
                 notesScroll
-                    .background(Color(uiColor: .systemGroupedBackground))
+                    .background { FridayChatBackgroundView(fallback: Color(uiColor: .systemGroupedBackground)).ignoresSafeArea() }
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -136,7 +158,7 @@ struct MobileIdeasView: View {
                             }
                             .background {
                                 if !embeddedInSidebar {
-                                    RoundedRectangle(cornerRadius: 24).fill(Color(uiColor: .secondarySystemGroupedBackground))
+                                    RoundedRectangle(cornerRadius: 24).fill(noteCardBackground)
                                 }
                             }
                         } else {
@@ -308,7 +330,7 @@ struct MobileIdeasView: View {
                 .accessibilityLabel(Text(friday: "笔记操作"))
             }.padding(.leading, 16).padding(.trailing, 4)
         }
-        .background(Color(uiColor: embeddedInSidebar ? .systemGroupedBackground : .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .background(noteCardBackground, in: RoundedRectangle(cornerRadius: 20))
         .overlay {
             if selected {
                 RoundedRectangle(cornerRadius: 20).strokeBorder(FridayTheme.accent.opacity(0.6), lineWidth: 1.5)
