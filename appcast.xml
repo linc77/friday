@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
 <title>Friday Personal Preview</title><link>https://github.com/linc77/friday</link><description>Friday macOS updates</description><language>zh-CN</language>
-<item><title>Friday 0.1.0-beta.19</title><pubDate>Thu, 10 Dec 2026 13:07:02 GMT</pubDate>
+<item><title>Friday 0.1.0-beta.20</title><pubDate>Thu, 10 Dec 2026 15:29:49 GMT</pubDate>
 <description><![CDATA[<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <style>
 body { font: 14px/1.7 -apple-system, BlinkMacSystemFont, sans-serif; margin: 20px 24px; color: #303038; }
@@ -11,7 +11,16 @@ span { font-weight: normal; opacity: .55; margin-left: 6px; } ul { padding-left:
 .notice { font-size: 12px; opacity: .65; margin-top: 28px; }
 .sparkle-installed-version, .sparkle-installed-version ~ .release { display: none; }
 @media (prefers-color-scheme: dark) { body { color: #e7e7eb; } .release + .release { border-color: #3b3b42; } }
-</style></head><body><section class="release" data-sparkle-version="19">
+</style></head><body><section class="release" data-sparkle-version="20">
+<h2>v0.1.0-beta.20</h2>
+<h3>新功能 <span>2</span></h3>
+<ul><li>全新聊天界面视觉与交互体验：支持环境渐变背景、气泡与时间戳分组、隐藏内部思考/工具条的拟人化状态提示，以及 iOS 端滚动收起输入框与按住说话语音输入。</li><li>联网搜索来源自动以气泡末尾的网站图标胶囊呈现，点击即可直达来源或展开列表查看，不再占用正文篇幅。</li></ul>
+<h3>改进 <span>1</span></h3>
+<ul><li>动态同步主机联网搜索开启状态到系统提示词，覆盖长对话中旧的“无法联网”历史惯性，遇到天气、新闻、活动等实时问题直接自动调用 Tavily 搜索，回复更简洁直接。</li></ul>
+<h3>修复 <span>2</span></h3>
+<ul><li>修复浅色模式下 Markdown 链接颜色误用浅灰背景色导致几乎不可见的问题。</li><li>修复自动上下文压缩（`pi.compaction`）条目被投影进聊天记录并清空当轮搜索来源的问题。</li></ul>
+</section>
+<section class="release" data-sparkle-version="19">
 <h2>v0.1.0-beta.19</h2>
 <h3>新功能 <span>2</span></h3>
 <ul><li>为 Friday 主会话新增基于 Tavily 的联网搜索与网页正文读取能力（`web_search` 与 `web_extract`），遇到最新资讯、活动或实时事实时自动联网检索并附带来源链接。</li><li>在「设置 → Providers → Friday → 网页搜索」中新增 Tavily 配置入口，支持启用开关、密钥连通性验证、留空沿用与一键移除；API Key 仅以 `0600` 权限保存在主机上，配对设备共用而不接触明文密钥。</li></ul>
@@ -138,7 +147,7 @@ span { font-weight: normal; opacity: .55; margin-left: 6px; } ul { padding-left:
 <h3>更新 <span>5</span></h3>
 <ul><li>原生 SwiftUI 客户端、Node 24.21.0、Pi Durable 常驻服务和生产依赖一起打包，无需准备开发环境。</li><li>通过 macOS 登录项管理后台服务，关闭窗口后任务仍由服务处理。</li><li>菜单「Friday → 检查更新」使用 Sparkle 验证并安装后续版本。</li><li>更新前检查活动任务、阻止新写入、停止服务并备份数据库；任务尚未完成时暂缓安装。</li><li>保留现有数据目录、主机凭据、记忆和设备配对信息。</li></ul>
 </section><p class="notice">个人测试版，尚未经过 Developer ID 签名和 Apple 公证。更新前请完成或停止正在执行的任务。</p></body></html>]]></description>
-<sparkle:version>19</sparkle:version><sparkle:shortVersionString>0.1.0-beta.19</sparkle:shortVersionString>
+<sparkle:version>20</sparkle:version><sparkle:shortVersionString>0.1.0-beta.20</sparkle:shortVersionString>
 <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-<enclosure url="https://github.com/linc77/friday/releases/download/v0.1.0-beta.19/Friday-0.1.0-beta.19-macOS-arm64.zip" sparkle:edSignature="975FZDbF8QQ7LDVFoW64jhcXZN01zVfGW02ZE9VtCc24Osr2i4DsrbhekLi3yxvhgBPiOgswBF6OhcZLyv+DCw==" length="98264429" type="application/octet-stream"/>
+<enclosure url="https://github.com/linc77/friday/releases/download/v0.1.0-beta.20/Friday-0.1.0-beta.20-macOS-arm64.zip" sparkle:edSignature="LY8M8oTfccvWQ/9jOBsf7Y5TaKkK4ulyk80g3VR40tKR9Q+/OdfOYtZqJ/wj2j/9OkGAArR+T/R7umOt+0MVAg==" length="98328239" type="application/octet-stream"/>
 </item></channel></rss>
