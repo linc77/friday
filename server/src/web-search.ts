@@ -27,6 +27,8 @@ export type WebSearchParams = {
   timeRange?: WebSearchTimeRange;
   includeImages?: boolean;
   includeAnswer?: boolean;
+  includeDomains?: string[];
+  excludeDomains?: string[];
 };
 
 export type WebSearchResultItem = {
@@ -93,6 +95,39 @@ function truncateText(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   return trimmed.length > maxLength ? `${trimmed.slice(0, maxLength)}…` : trimmed;
+}
+
+function normalizeDomain(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed.length > 253 || /\s/.test(trimmed)) return null;
+  let host: string;
+  try {
+    const parsed = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
+    host = parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  host = host.replace(/^www\./, '').replace(/\.$/, '');
+  if (!host || host.length > 253 || !host.includes('.') || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(host)) {
+    return null;
+  }
+  return host;
+}
+
+function normalizeDomains(raw?: string[]): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const domains: string[] = [];
+  for (const item of raw) {
+    const normalized = normalizeDomain(item);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    domains.push(normalized);
+    if (domains.length >= 20) break;
+  }
+  return domains;
 }
 
 function parseSavedSettings(raw: unknown): WebSearchSettings {
@@ -254,6 +289,9 @@ export class WebSearchConnection {
     const searchDepth: WebSearchDepth = params.searchDepth ?? 'basic';
     const includeImages = params.includeImages ?? false;
     const includeAnswer = params.includeAnswer ?? true;
+    const includeDomains = normalizeDomains(params.includeDomains);
+    const includeSet = new Set(includeDomains);
+    const excludeDomains = normalizeDomains(params.excludeDomains).filter(domain => !includeSet.has(domain));
 
     const payload: Record<string, unknown> = {
       query,
@@ -265,6 +303,8 @@ export class WebSearchConnection {
       include_favicon: true,
       ...(includeImages ? { include_image_descriptions: true } : {}),
       ...(params.timeRange ? { time_range: params.timeRange } : {}),
+      ...(includeDomains.length ? { include_domains: includeDomains } : {}),
+      ...(excludeDomains.length ? { exclude_domains: excludeDomains } : {}),
     };
 
     const signal = abortSignal

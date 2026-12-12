@@ -38,7 +38,12 @@ const visualCardInstructions = `
 const webSearchEnabledInstructions = `
 【实时联网搜索：已开启】
 你当前已具备实时联网搜索能力（工具：web_search、web_extract）。无论此前历史对话中是否曾说过“无法联网”“没有天气或网页搜索数据源”，那都是过时状态——现在你已经可以联网。
-遇到天气、新闻、活动、最新动态、价格、实时信息或任何不确定的外部事实时，必须直接调用 web_search 查询（需要核实网页详情时再调用 web_extract），禁止再声称无法联网或让用户自己查。
+遇到天气、新闻、活动、最新动态、价格、实时信息或任何不确定的外部事实时，必须直接调用 web_search 查询（需要核实关键参数、跑分表格或详情时再调用 web_extract），禁止再声称无法联网或让用户自己查。
+【一手源优先检索策略】
+- 涉及海外 AI 模型、开源项目、云服务、论文或技术产品评测时：优先用英文关键词查一手权威源（官方博客、Model Card、官方文档、论文、Artificial Analysis / SWE-bench 等权威榜单）；必要时配合 searchDepth: "advanced" 与 includeDomains 定向查官方/权威站点，并用 excludeDomains 排除二手转载或内容农场（如 sohu.com、163.com、csdn.net、baijiahao.baidu.com 等），减少二手中文搬运造成的滞后与失真。
+- 若需补充真实开发者口碑或局限，可单独补充一次社区检索（如 Reddit、Hacker News、GitHub Issues），并与官方数据明确区分。
+- 涉及中文/本地信息（国内活动、政策、本地生活、中文产品）则直接用中文关键词查询一手官方或原发页面。
+- 回答中标明关键数据的时间节点与评测口径，如实说明未实测或榜单未覆盖的边界，不把二手传闻当官方事实。
 联网查到结果后，直奔重点给出结论（简单查询简明扼要；评测对比类问题可结构化展开并配表格或可视化卡片），不要在正文末尾另写「来源：xxx · xxx」文字列表——界面会自动在回复下方以网站图标展示来源；仅当用户确实需要某个具体链接（如报名页、活动页）时，在句中附一个简短的 Markdown 链接即可，绝不编造链接或事实。`;
 
 const webSearchDisabledInstructions = `
@@ -69,13 +74,15 @@ export class FridayAssistant {
       }),
     ], tools: [
       ...createHealthTools(engine),
-      defineTool({ name: 'web_search', description: '实时联网搜索（Tavily）。查询天气、新闻、活动、价格、最新动态及任何外部实时信息时直接调用。', parameters: Type.Object({
+      defineTool({ name: 'web_search', description: '实时联网搜索（Tavily）。查询天气、新闻、活动、价格、最新动态及任何外部实时信息时直接调用；支持按域名限定一手源（includeDomains）或排除二手搬运站（excludeDomains）。', parameters: Type.Object({
         query: text(500),
         topic: Type.Optional(Type.Union([Type.Literal('general'), Type.Literal('news'), Type.Literal('finance')])),
         timeRange: Type.Optional(Type.Union([Type.Literal('day'), Type.Literal('week'), Type.Literal('month'), Type.Literal('year')])),
         maxResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
         searchDepth: Type.Optional(Type.Union([Type.Literal('basic'), Type.Literal('advanced')])),
         includeImages: Type.Optional(Type.Boolean()),
+        includeDomains: Type.Optional(Type.Array(text(253), { minItems: 1, maxItems: 20 })),
+        excludeDomains: Type.Optional(Type.Array(text(253), { minItems: 1, maxItems: 20 })),
       }), replay: 'safe',
         execute: async (args, _api, ctx) => result(await engine.webSearch.search({
           query: args.query,
@@ -84,6 +91,8 @@ export class FridayAssistant {
           maxResults: args.maxResults,
           searchDepth: args.searchDepth,
           includeImages: args.includeImages,
+          includeDomains: args.includeDomains,
+          excludeDomains: args.excludeDomains,
         }, ctx.abortSignal)) }),
       defineTool({ name: 'web_extract', description: '使用 Tavily 读取指定网页的正文内容（最多 3 个 URL），用于核实搜索结果中的活动时间、地点或详情。', parameters: Type.Object({
         urls: Type.Array(text(2048), { minItems: 1, maxItems: 3 }),

@@ -287,3 +287,78 @@ test('assistantTranscript preserves web_search sources across pi.compaction entr
     favicon: 'https://example.com/favicon.ico',
   }]);
 });
+
+test('WebSearchConnection normalizes includeDomains and excludeDomains and FridayAssistant forwards them', async () => {
+  const root = await tempDir();
+  const payloads: Record<string, any>[] = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    if (url.endsWith('/search')) {
+      payloads.push(body);
+      return Response.json({
+        results: [{
+          title: 'Introducing Gemini 4 Neon',
+          url: 'https://blog.google/technology/ai/gemini-4-neon',
+          content: 'Official Gemini 4 Neon announcement.',
+          favicon: 'https://blog.google/favicon.ico',
+        }],
+      });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  faux.setResponses([
+    ctx => {
+      const system = ctx.messages.find(m => m.role === 'system') as { sections?: { identity?: string } } | undefined;
+      const identity = system?.sections?.identity ?? JSON.stringify(ctx);
+      assert.match(identity, /一手源优先检索策略/);
+      assert.match(identity, /includeDomains/);
+      assert.match(identity, /excludeDomains/);
+      return fauxAssistantMessage(
+        fauxToolCall('web_search', {
+          query: 'Gemini 4 Neon benchmark pricing',
+          searchDepth: 'advanced',
+          includeDomains: ['https://WWW.blog.google/technology/ai', 'artificialanalysis.ai', 'blog.google', 'not-a-domain', 'user:pass@evil.example'],
+          excludeDomains: ['sohu.com', 'https://www.163.com/news', 'blog.google', 'localhost'],
+        }),
+        { stopReason: 'toolUse' },
+      );
+    },
+    () => fauxAssistantMessage('Gemini 4 Neon 已发布。'),
+  ]);
+
+  const engine = await new Engine(
+    root,
+    noExecutor,
+    { models, model: { provider: faux.getModel().provider, modelId: faux.getModel().id } },
+    { webSearchFetch: mockFetch },
+  ).open();
+
+  try {
+    await engine.webSearch.save({ enabled: true, apiKey: 'tvly-domain-test-key' });
+
+    // Invalid-only domain arrays omit empty filter fields from Tavily payload.
+    await engine.webSearch.search({ query: 'plain query', includeDomains: ['invalid', ''], excludeDomains: ['bad host'] });
+    const plainPayload = payloads.at(-1)!;
+    assert.equal('include_domains' in plainPayload, false);
+    assert.equal('exclude_domains' in plainPayload, false);
+
+    // End-to-end tool call through FridayAssistant forwards normalized domains and search_depth.
+    await engine.createTask({ prompt: '评价一下 Gemini neon', mode: 'assistant', projectId: null, requestId: 'primary-source-req' });
+    const state = await until(engine, s => s.tasks[0]?.status === 'completed');
+    assert.match(state.tasks[0]!.result, /Gemini 4 Neon/);
+
+    const toolPayload = payloads.at(-1)!;
+    assert.equal(toolPayload.search_depth, 'advanced');
+    assert.deepEqual(toolPayload.include_domains, ['blog.google', 'artificialanalysis.ai']);
+    assert.deepEqual(toolPayload.exclude_domains, ['sohu.com', '163.com']);
+  } finally {
+    await engine.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
