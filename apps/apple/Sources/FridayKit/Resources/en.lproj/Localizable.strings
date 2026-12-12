@@ -104,6 +104,11 @@
 "松手取消" = "Release to cancel";
 "松手取消录音" = "Release to cancel recording";
 "正在录音，松手发送，上滑取消" = "Recording, release to send or slide up to cancel";
+"无法使用语音输入" = "Voice Input Unavailable";
+"前往设置" = "Open Settings";
+"请在系统设置中允许 Friday 使用麦克风。" = "Please allow Friday to access the microphone in Settings.";
+"请在系统设置中允许 Friday 使用语音识别。" = "Please allow Friday to use speech recognition in Settings.";
+"当前设备语音识别暂不可用。" = "Speech recognition is temporarily unavailable on this device.";
 "信息收集中" = "Gathering info";
 "努力工作中" = "Working on it";
 "整理思路中" = "Organizing thoughts";

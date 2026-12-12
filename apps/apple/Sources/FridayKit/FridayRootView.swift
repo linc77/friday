@@ -35,6 +35,7 @@ public struct FridayRootView: View {
     @State private var settingsSidebarVisible = true
     @State private var mobileSettingsSection: MobileSettingsSection = .connection
     @State private var wasInBackground = false
+    @State private var voiceRecorder = MobileVoiceRecorder()
     #endif
     #if os(macOS)
     @State private var settingsSection: FridaySettingsSection = .general
@@ -78,6 +79,7 @@ public struct FridayRootView: View {
                 mobileTab: $mobileTab,
                 settingsSidebarVisible: $settingsSidebarVisible,
                 mobileSettingsSection: $mobileSettingsSection,
+                voiceRecorder: voiceRecorder,
                 conversation: { conversationView },
                 inbox: { inbox },
                 connectionStatus: { connectionStatus }
@@ -233,7 +235,11 @@ public struct FridayRootView: View {
     }
 
     @ViewBuilder private var conversationView: some View {
+        #if os(iOS)
+        ConversationDetailView(store: store, voiceRecorder: voiceRecorder)
+        #else
         ConversationDetailView(store: store)
+        #endif
     }
 
     private func openMainSession() {
@@ -339,11 +345,13 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, Connecti
     @Binding var mobileTab: Int
     @Binding var settingsSidebarVisible: Bool
     @Binding var mobileSettingsSection: MobileSettingsSection
+    let voiceRecorder: MobileVoiceRecorder
     @ViewBuilder let conversation: () -> Conversation
     @ViewBuilder let inbox: () -> Inbox
     @ViewBuilder let connectionStatus: () -> ConnectionStatus
 
     @Environment(\.fridayMobileLayout) private var layout
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var startingNewTopic = false
 
     private var canStartNewTopic: Bool {
@@ -365,6 +373,18 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, Connecti
                 .tabItem { Label(friday: "设置", systemImage: "gear") }
                 .tag(2)
         }
+        .overlay(alignment: .bottom) {
+            if voiceRecorder.isRecording {
+                MobileVoiceRecordingOverlay(
+                    transcript: voiceRecorder.transcript,
+                    levels: voiceRecorder.levels,
+                    isCancelling: voiceRecorder.isCancelling,
+                    hasVerticalBar: layout.hasVerticalBar
+                )
+                .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: voiceRecorder.isRecording)
     }
 
     private var chatTab: some View {

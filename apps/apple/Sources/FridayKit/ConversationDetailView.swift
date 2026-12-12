@@ -2,11 +2,16 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 import UniformTypeIdentifiers
+#else
+import UIKit
 #endif
 
 struct ConversationDetailView: View {
     @ReadingPreferences private var reading: ReadingStyle
     @Bindable var store: FridayStore
+    #if os(iOS)
+    let voiceRecorder: MobileVoiceRecorder
+    #endif
 
     @FridayPreference("friday.chatDraft") private var message = ""
     @State private var images: [IdeaImage] = []
@@ -25,7 +30,6 @@ struct ConversationDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var composerCollapsed = false
     @State private var composerFocusTrigger = 0
-    @State private var voiceRecorder = MobileVoiceRecorder()
     #endif
 
     private var task: WorkItem? { store.mainConversation }
@@ -83,7 +87,7 @@ struct ConversationDetailView: View {
         .background { FridayChatBackgroundView().ignoresSafeArea() }
         .fridayMobileBottomBar {
             FridayMobileComposerDock(
-                notice: voiceRecorder.errorMessage ?? sendError ?? store.error,
+                notice: sendError ?? store.error,
                 hideSurface: voiceRecorder.isRecording,
                 collapsed: $composerCollapsed,
                 compactPlaceholder: "Friday",
@@ -105,16 +109,32 @@ struct ConversationDetailView: View {
                 )
             }
         }
-        .overlay(alignment: .bottom) {
-            if voiceRecorder.isRecording {
-                MobileVoiceRecordingOverlay(
-                    levels: voiceRecorder.levels,
-                    isCancelling: voiceRecorder.isCancelling
-                )
-                .transition(.opacity)
-            }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: voiceRecorder.isRecording)
+        .task(id: locale.identifier) {
+            voiceRecorder.warmUp(locale: locale)
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: voiceRecorder.isRecording)
+        .alert(
+            Text(friday: "无法使用语音输入"),
+            isPresented: Binding(
+                get: { voiceRecorder.permissionAlertMessage != nil },
+                set: { if !$0 { voiceRecorder.permissionAlertMessage = nil } }
+            )
+        ) {
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Text(friday: "前往设置")
+            }
+            Button(role: .cancel) {
+                voiceRecorder.permissionAlertMessage = nil
+            } label: {
+                Text(friday: "好")
+            }
+        } message: {
+            Text(fridayString: voiceRecorder.permissionAlertMessage ?? "")
+        }
         #endif
     }
 
@@ -481,7 +501,6 @@ struct ConversationDetailView: View {
         let reqId = UUID().uuidString
         sending = true
         sendError = nil
-        voiceRecorder.errorMessage = nil
         followingEnd = true
         composerCollapsed = false
         Task {
@@ -499,7 +518,6 @@ struct ConversationDetailView: View {
         task?.active != true
             && !sending
             && !voiceRecorder.isRecording
-            && voiceRecorder.errorMessage == nil
             && sendError == nil
             && store.error == nil
             && message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

@@ -178,7 +178,7 @@ struct FridayMobileComposerDock<Composer: View>: View {
     }
 
     private var isCollapsed: Bool {
-        !keyboardVisible && notice == nil && collapsed?.wrappedValue == true
+        !keyboardVisible && !hideSurface && notice == nil && collapsed?.wrappedValue == true
     }
 
     private var compactBottomOffset: CGFloat {
@@ -310,7 +310,11 @@ struct FridayMobileComposer: View {
     }
 
     private var showVoiceHoldOverlay: Bool {
-        voiceAvailable && !focused && !hasText
+        voiceAvailable && !focused && (!hasText || holdingVoice)
+    }
+
+    private var isRecordingVoice: Bool {
+        voiceRecorder?.isRecording == true
     }
 
     var body: some View {
@@ -327,7 +331,7 @@ struct FridayMobileComposer: View {
                     if showVoiceHoldOverlay {
                         Color.clear
                             .contentShape(Rectangle())
-                            .gesture(voiceHoldGesture(delayNanoseconds: 220_000_000, tapFocusesInput: true))
+                            .gesture(voiceHoldGesture(delayNanoseconds: 110_000_000, tapFocusesInput: true))
                             .accessibilityLabel(Text(friday: "点击输入或按住说话"))
                     }
                 }
@@ -337,7 +341,7 @@ struct FridayMobileComposer: View {
                 .padding(.vertical, 4)
         }
         .modifier(FridayMobileInputSurface(focused: focused))
-        .opacity(voiceRecorder?.isRecording == true ? 0 : 1)
+        .opacity(isRecordingVoice ? 0 : 1)
         .onChange(of: focusTrigger) { _, _ in focused = true }
         .onChange(of: isPressingVoice) { _, pressing in
             if !pressing {
@@ -354,7 +358,7 @@ struct FridayMobileComposer: View {
                 pressPending = false
                 pressToken = UUID()
                 holdingVoice = false
-                voiceRecorder?.cancel()
+                voiceRecorder?.cancel(deactivateAudio: true)
             }
         }
         .onDisappear {
@@ -362,7 +366,7 @@ struct FridayMobileComposer: View {
             pressPending = false
             pressToken = UUID()
             holdingVoice = false
-            voiceRecorder?.cancel()
+            voiceRecorder?.cancel(deactivateAudio: true)
         }
     }
 
@@ -392,7 +396,7 @@ struct FridayMobileComposer: View {
             .frame(width: 32, height: 32)
             .frame(width: 36, height: 36)
             .contentShape(Rectangle())
-            .gesture(voiceHoldGesture(delayNanoseconds: 100_000_000, tapFocusesInput: false))
+            .gesture(voiceHoldGesture(delayNanoseconds: 0, tapFocusesInput: false))
             .accessibilityLabel(Text(friday: "按住说话"))
         } else {
             Button(action: send) {
@@ -425,9 +429,16 @@ struct FridayMobileComposer: View {
             .onChanged { value in
                 guard voiceAvailable, let recorder = voiceRecorder else { return }
                 if holdingVoice {
-                    recorder.updateCancelling(value.translation.height < -52)
+                    recorder.updateCancelling(value.translation.height < -48)
                 } else if !pressPending {
-                    guard hypot(value.translation.width, value.translation.height) < 16 else { return }
+                    guard hypot(value.translation.width, value.translation.height) < 24 else { return }
+                    recorder.prepareInteraction()
+                    if delayNanoseconds == 0 {
+                        holdingVoice = true
+                        focused = false
+                        recorder.beginRecording(locale: locale)
+                        return
+                    }
                     pressPending = true
                     let token = UUID()
                     pressToken = token
@@ -439,7 +450,7 @@ struct FridayMobileComposer: View {
                         focused = false
                         recorder.beginRecording(locale: locale)
                     }
-                } else if hypot(value.translation.width, value.translation.height) > 20 {
+                } else if hypot(value.translation.width, value.translation.height) > 24 {
                     // Finger moved away before hold threshold — cancel pending long press.
                     pressPending = false
                     pressToken = UUID()
@@ -451,7 +462,7 @@ struct FridayMobileComposer: View {
                 pressToken = UUID()
                 holdingVoice = false
                 if wasHolding {
-                    finishOrCancelHoldingVoice(cancel: value.translation.height < -52)
+                    finishOrCancelHoldingVoice(cancel: value.translation.height < -48)
                 } else if tapFocusesInput, hypot(value.translation.width, value.translation.height) < 14 {
                     focused = true
                 }

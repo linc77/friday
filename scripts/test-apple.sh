@@ -22,4 +22,9 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     apps/apple/Tests/FridayKitTests/TaskImagePasteboardTests.swift \
     -o "$FRIDAY_CHECK_DIR/clipboard-check"
   "$FRIDAY_CHECK_DIR/clipboard-check"
+  swiftc -parse-as-library \
+    apps/apple/Sources/FridayKit/MobileVoiceInput.swift \
+    apps/apple/Tests/FridayKitTests/MobileVoiceStreamingTests.swift \
+    -o "$FRIDAY_CHECK_DIR/mobile-voice-check"
+  "$FRIDAY_CHECK_DIR/mobile-voice-check"
 fi
