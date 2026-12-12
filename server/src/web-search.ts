@@ -278,7 +278,7 @@ export class WebSearchConnection {
             const url = typeof item?.url === 'string' ? normalizeHttpUrl(item.url) : null;
             if (!url) return null;
             const title = truncateText(item.title, 200) || url;
-            const content = truncateText(item.content, 2000);
+            const content = truncateText(item.content, 900);
             const favicon = typeof item.favicon === 'string' ? normalizeHttpUrl(item.favicon) ?? undefined : undefined;
             const publishedDate = typeof item.published_date === 'string' && item.published_date.trim()
               ? item.published_date.trim().slice(0, 64)
@@ -312,7 +312,7 @@ export class WebSearchConnection {
           .slice(0, 4)
       : [];
 
-    const answer = truncateText(body?.answer, 2000);
+    const answer = truncateText(body?.answer, 1200);
     return {
       query,
       ...(answer ? { answer } : {}),
@@ -343,7 +343,7 @@ export class WebSearchConnection {
           .map((item: any) => {
             const url = typeof item?.url === 'string' ? normalizeHttpUrl(item.url) : null;
             if (!url) return null;
-            const content = truncateText(item.raw_content ?? item.content, 8000);
+            const content = truncateText(item.raw_content ?? item.content, 6000);
             const publishedDate = typeof item.published_date === 'string' && item.published_date.trim()
               ? item.published_date.trim().slice(0, 64)
               : undefined;

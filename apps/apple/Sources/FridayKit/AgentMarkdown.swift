@@ -143,7 +143,10 @@ private struct MarkdownBlockView: View {
             inline(value, headingLevel: level).font(Font(ReadingStyle.semibold(reading.nativeFont(scale: ReadingStyle.headingScale(level)))))
                 .padding(.top, compact ? 4 : 10).accessibilityAddTraits(.isHeader)
         case .code(let fence):
-            if fence.language == "mermaid" { MermaidCodeBlock(fence: fence, isStreaming: isStreaming) }
+            if fence.language.lowercased() == "mermaid" { MermaidCodeBlock(fence: fence, isStreaming: isStreaming) }
+            else if FridayVisualCardParser.isVisualFence(language: fence.language) {
+                FridayVisualCardBlock(fence: fence, isStreaming: isStreaming, compact: compact)
+            }
             else { AgentCodeBlock(language: fence.language, text: fence.text, title: fence.title) }
         case .list(let list):
             let width = list.start.map { CGFloat(String($0 + UInt(max(0, list.items.count - 1))).count + 1) * 8 + 3 } ?? 17
@@ -267,26 +270,102 @@ private struct MarkdownInlineView: View {
 }
 
 private struct MarkdownTableView: View {
+    @ReadingPreferences private var reading: ReadingStyle
     let table: MarkdownTable; let compact: Bool; let canOpenLocalFiles: Bool; let workspacePath: String?
+    @State private var containerWidth: CGFloat = 0
+
     var body: some View {
-        ScrollView(.horizontal) {
-            Grid(alignment: .topLeading, horizontalSpacing: 24, verticalSpacing: 12) {
-                GridRow { ForEach(table.headers.indices, id: \.self) { cell(table.headers[$0], column: $0).fontWeight(table.headerIsStyled ? .semibold : .regular) } }
-                Divider().gridCellColumns(max(1, table.headers.count))
-                ForEach(table.rows.indices, id: \.self) { row in
-                    GridRow { ForEach(table.headers.indices, id: \.self) { column in
-                        cell(column < table.rows[row].count ? table.rows[row][column] : .text(""), column: column)
-                    } }
+        ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(table.headers.indices, id: \.self) { index in
+                        cell(table.headers[index], column: index, isHeader: true)
+                            .fontWeight(table.headerIsStyled ? .semibold : .regular)
+                            .foregroundStyle(table.headerIsStyled ? FridayTheme.foreground : FridayTheme.secondaryText)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: cellAlignment(for: index))
+                            .background(FridayVisualStyle.tableHeaderBackground)
+                    }
                 }
-            }.padding(14)
-        }.background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+
+                Rectangle()
+                    .fill(FridayVisualStyle.dividerColor)
+                    .frame(height: 1)
+                    .gridCellColumns(max(1, table.headers.count))
+
+                ForEach(table.rows.indices, id: \.self) { row in
+                    if row > 0 {
+                        Rectangle()
+                            .fill(FridayVisualStyle.dividerColor.opacity(0.85))
+                            .frame(height: 1)
+                            .gridCellColumns(max(1, table.headers.count))
+                    }
+                    GridRow {
+                        ForEach(table.headers.indices, id: \.self) { column in
+                            cell(column < table.rows[row].count ? table.rows[row][column] : .text(""), column: column, isHeader: false)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: cellAlignment(for: column))
+                        }
+                    }
+                }
+            }
+            .frame(minWidth: containerWidth, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(reading.compactFont.monospacedDigit())
+        .lineSpacing(3)
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: MarkdownTableWidthKey.self, value: proxy.size.width)
+            }
+        )
+        .onPreferenceChange(MarkdownTableWidthKey.self) { value in
+            if value > 0, value.isFinite, abs(containerWidth - value) > 0.5 {
+                containerWidth = value
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FridayVisualStyle.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: FridayVisualStyle.innerRadius + 1, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: FridayVisualStyle.innerRadius + 1, style: .continuous)
+                .strokeBorder(FridayVisualStyle.cardBorder, lineWidth: 1)
+        }
     }
-    private func cell(_ value: MarkdownInline, column: Int) -> some View {
+
+    private func cellAlignment(for column: Int) -> Alignment {
         let alignment = column < table.alignments.count ? table.alignments[column] : .left
-        return MarkdownInlineView(value: value, compact: compact, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, maximumLines: nil)
-            .lineLimit(nil).frame(minWidth: 70, maxWidth: 320, alignment: alignment == .right ? .trailing : alignment == .center ? .center : .leading)
-            .gridColumnAlignment(alignment == .right ? .trailing : alignment == .center ? .center : .leading)
+        switch alignment {
+        case .right: return .topTrailing
+        case .center: return .top
+        case .left: return .topLeading
+        }
     }
+
+    private func gridColumnAlignment(for column: Int) -> HorizontalAlignment {
+        let alignment = column < table.alignments.count ? table.alignments[column] : .left
+        switch alignment {
+        case .right: return .trailing
+        case .center: return .center
+        case .left: return .leading
+        }
+    }
+
+    private func cell(_ value: MarkdownInline, column: Int, isHeader: Bool) -> some View {
+        let isFirst = column == 0
+        let isLast = column == table.headers.count - 1
+        return MarkdownInlineView(value: value, compact: true, canOpenLocalFiles: canOpenLocalFiles, workspacePath: workspacePath, maximumLines: nil, fitContentWidth: true)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: isFirst ? 64 : 56, maxWidth: 280, alignment: cellAlignment(for: column))
+            .padding(.leading, isFirst ? 14 : 10)
+            .padding(.trailing, isLast ? 14 : 10)
+            .padding(.vertical, isHeader ? 10 : 11)
+            .gridColumnAlignment(gridColumnAlignment(for: column))
+    }
+}
+
+private struct MarkdownTableWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 struct AgentCodeBlock: View {

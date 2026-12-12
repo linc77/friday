@@ -312,7 +312,12 @@ export class Engine extends EventEmitter {
         {
           models: this.agentOptions?.models ?? this.modelConnection.models,
           registry,
-          settings: { toolExecution: 'sequential', retry: { maxRetries: 2 } },
+          settings: {
+            toolExecution: 'sequential',
+            retry: { maxRetries: 2 },
+            // Keep recent history well below conservative 32K gateway windows so compaction can always reclaim headroom.
+            compaction: { enabled: true, reserveTokens: 12000, keepRecentTokens: 8000, backgroundTokens: 8000 },
+          },
           onReport: () => console.error('[Friday runtime] runtime failure'),
           ...(this.personalClock ? { now: this.personalClock } : {}),
         },

@@ -27,11 +27,18 @@ struct MermaidCodeBlock: View {
     var body: some View {
         Group {
             if showDiagram {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 14) {
-                        Spacer(); toggle
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        if let title = fence.title, !title.isEmpty {
+                            Text(verbatim: title)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(FridayTheme.secondaryText)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        toggle
                         copySource
-                    }.font(.caption).foregroundStyle(.secondary)
+                    }.font(.caption).foregroundStyle(FridayTheme.secondaryText)
                     if resultKey == request, let result {
                         switch result {
                         case .rendered(let diagram):
@@ -40,7 +47,7 @@ struct MermaidCodeBlock: View {
                                     .allowsHitTesting(false).accessibilityHidden(true)
                                 Button { selected = Selection(diagram: diagram) } label: { Color.clear.contentShape(Rectangle()) }
                                     .buttonStyle(.plain).fridayInteractiveCursor().accessibilityLabel(Text(friday: "展开图表"))
-                            }.frame(height: max(24, diagram.displayHeight(availableWidth: width)))
+                            }.frame(height: max(24, diagram.displayHeight(availableWidth: max(1, width - 28))))
                         case .failure(let message, let retryable):
                             HStack(alignment: .top, spacing: 10) {
                                 Text(friday: "无法绘制图表").foregroundStyle(.orange)
@@ -51,8 +58,15 @@ struct MermaidCodeBlock: View {
                         }
                     } else {
                         HStack(spacing: 8) { ProgressView().controlSize(.small); Text(friday: "正在绘制图表").font(.caption).foregroundStyle(.secondary) }
-                            .frame(maxWidth: .infinity, minHeight: 144)
+                            .frame(maxWidth: .infinity, minHeight: 120)
                     }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(FridayVisualStyle.cardBackground, in: RoundedRectangle(cornerRadius: FridayVisualStyle.cardRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: FridayVisualStyle.cardRadius, style: .continuous)
+                        .strokeBorder(FridayVisualStyle.cardBorder, lineWidth: 1)
                 }
             } else {
                 AgentCodeBlock(language: fence.language, text: fence.text, title: fence.title, headerActions: isStreaming ? nil : AnyView(toggle), copyControl: AnyView(copySource), wrapping: $wrapped)

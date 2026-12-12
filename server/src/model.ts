@@ -64,12 +64,23 @@ function apiKey(value: unknown): string {
   if (/[^\x21-\x7e]/.test(key)) throw new Error('请输入有效的 API Key。');
   return key;
 }
+function matchKnownDeepSeek(item: APIModel, baseUrl: string, known: readonly Model<'openai-completions'>[]) {
+  let hostname = '';
+  try { hostname = new URL(baseUrl).hostname.toLowerCase(); } catch { return undefined; }
+  if (hostname !== 'api.deepseek.com') return undefined;
+  const tail = item.id.toLowerCase().split('/').at(-1) ?? item.id.toLowerCase();
+  return known.find(model => model.id === item.id || model.id === tail)
+    ?? (tail.startsWith('deepseek-')
+      ? known.find(model => (tail.includes('pro') || tail.includes('reasoner') ? model.id.includes('pro') : model.id.includes('flash')))
+      : undefined);
+}
+
 function runtimeProvider(settings: ModelProviderSettings) {
   const known = provider().getModels();
   const models: Model<'openai-completions'>[] = settings.models.map(item => {
-    const deepseek = known.find(model => model.id === item.id);
+    const deepseek = matchKnownDeepSeek(item, settings.baseUrl, known);
     return {
-      ...(deepseek ?? { reasoning: false, input: ['text'] as ('text' | 'image')[], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 4096 }),
+      ...(deepseek ?? { reasoning: false, input: ['text'] as ('text' | 'image')[], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 8192 }),
       id: item.id, name: item.name, provider: customProviderID, api: 'openai-completions', baseUrl: settings.baseUrl,
       ...(item.contextWindow ? { contextWindow: item.contextWindow } : {}),
       ...(item.maxTokens ? { maxTokens: item.maxTokens } : {}),

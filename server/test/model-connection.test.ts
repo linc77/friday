@@ -193,3 +193,20 @@ test('model API is owner-only, blocks active Friday work and uses the configured
     assert.ok(!JSON.stringify(publicState).includes(draft.apiKey));
   } finally { await engine.close(); auth.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(root, { recursive: true, force: true }); }
 });
+
+test('official DeepSeek aliases inherit 1M context while third-party gateways stay conservative when limits are omitted', async () => {
+  const root = await directory();
+  const deepseekCatalog = { data: [{ id: 'deepseek-v4-flash', name: 'deepseek-v4-flash' }] };
+  const request: typeof fetch = async input => String(input).endsWith('/models') ? Response.json(deepseekCatalog) : completion();
+  const connection = new ModelConnection(root, request);
+  try {
+    await connection.save({ name: 'Gateway', baseUrl: 'https://gateway.example/v1', apiKey: 'private-test-key', model: 'deepseek-v4-flash' });
+    const gatewayModel = connection.models.getModel(connection.model.provider, 'deepseek-v4-flash');
+    assert.equal(gatewayModel?.contextWindow, 32768);
+    assert.equal(gatewayModel?.maxTokens, 8192);
+
+    await connection.save({ name: 'DeepSeek Official', baseUrl: 'https://api.deepseek.com', apiKey: 'private-test-key', model: 'deepseek-v4-flash' });
+    const officialModel = connection.models.getModel(connection.model.provider, 'deepseek-v4-flash');
+    assert.equal(officialModel?.contextWindow, 1000000);
+  } finally { await connection.close(); await rm(root, { recursive: true, force: true }); }
+});

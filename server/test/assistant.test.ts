@@ -453,3 +453,42 @@ test('Personal file path resolution accepts home and parent traversal', async ()
     await until(engine, s => s.tasks[0]?.result === 'Read host files.');
   } finally { await engine.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('FridayAssistant system prompt exposes friday-ui visual card protocol', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'friday-visual-prompt-'));
+  const { faux, options } = model();
+  let seenPrompt = '';
+  faux.setResponses([
+    ctx => {
+      const system = ctx.messages.find(m => m.role === 'system') as { sections?: { identity?: string } } | undefined;
+      seenPrompt = system?.sections?.identity ?? JSON.stringify(ctx);
+      return fauxAssistantMessage('```friday-ui\n{"type":"metrics","items":[{"label":"速度","value":"110 t/s"}]}\n```');
+    },
+  ]);
+  const engine = await new Engine(directory, noCodex, options).open();
+  try {
+    await engine.createTask({ ...input('visual-card-prompt'), prompt: '评价一下模型性能', mode: 'assistant' });
+    const state = await until(engine, s => s.tasks[0]?.status === 'completed');
+    assert.match(seenPrompt, /friday-ui/);
+    assert.match(seenPrompt, /"type":"tiers"/);
+    assert.match(seenPrompt, /"type":"metrics"/);
+    assert.match(seenPrompt, /"type":"bars"/);
+    assert.match(seenPrompt, /"type":"flow"/);
+    assert.match(state.tasks[0].result, /```friday-ui/);
+  } finally { await engine.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('Empty thinking-only response ending with stopReason length fails visibly instead of silently succeeding', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'friday-length-empty-'));
+  const { faux, options } = model();
+  faux.setResponses([
+    fauxAssistantMessage([{ type: 'thinking', thinking: 'User' }], { stopReason: 'length' }),
+  ]);
+  const engine = await new Engine(directory, noCodex, options).open();
+  try {
+    await engine.createTask({ ...input('empty-length'), prompt: 'hi', mode: 'assistant' });
+    const state = await until(engine, s => ['completed', 'failed'].includes(s.tasks[0]?.status ?? ''));
+    assert.equal(state.tasks[0].status, 'failed');
+    assert.match(state.tasks[0].error ?? '', /长度上限|新话题/);
+  } finally { await engine.close(); await rm(directory, { recursive: true, force: true }); }
+});
