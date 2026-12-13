@@ -15,6 +15,12 @@ swiftc -parse-as-library \
   apps/apple/Tests/FridayKitTests/SnapshotStreamTests.swift \
   -o "$FRIDAY_CHECK_DIR/check"
 "$FRIDAY_CHECK_DIR/check"
+swiftc -parse-as-library \
+  apps/apple/Sources/FridayKit/Models.swift \
+  apps/apple/Sources/FridayKit/MobileChatDelivery.swift \
+  apps/apple/Tests/FridayKitTests/MobileChatDeliveryTests.swift \
+  -o "$FRIDAY_CHECK_DIR/mobile-chat-check"
+"$FRIDAY_CHECK_DIR/mobile-chat-check"
 if [[ "$(uname -s)" == "Darwin" ]]; then
   swiftc -parse-as-library \
     apps/apple/Sources/FridayKit/TaskImagePasteboard.swift \

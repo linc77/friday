@@ -4,6 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createModels, fauxProvider, fauxAssistantMessage, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
+import type { LiveState } from '@earendil-works/pi-durable';
+import { assistantTranscript } from '../src/assistant-transcript.js';
 import { Engine } from '../src/engine.js';
 import { Auth } from '../src/auth.js';
 import { createAPI } from '../src/api.js';
@@ -82,5 +84,69 @@ test('Cancellation preserves the partial reply and clears the active stream stat
     assert.ok(stopped.messages?.some(m => m.text.startsWith(text)));
     assert.equal(stopped.assistantActivity, undefined);
     assert.equal(stopped.messages?.some(m => m.streaming), false);
+  } finally { await engine.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('a long 32K session reports compaction and answers the pending input exactly once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'friday-compact-'));
+  const faux = fauxProvider({ models: [{ id: 'small-window', contextWindow: 32768, maxTokens: 8192 }] });
+  const models = createModels(); models.setProvider(faux.provider);
+  const engine = await new Engine(directory, noExecutor, {
+    models, model: { provider: faux.getModel().provider, modelId: faux.getModel().id },
+  }).open();
+  let release!: () => void;
+  const summarizing = new Promise<void>(resolve => { release = resolve; });
+  const previous = 'earlier context '.repeat(4000);
+  const current = 'current input '.repeat(2100);
+  faux.setResponses([
+    fauxAssistantMessage('first answer'),
+    async ctx => {
+      assert.ok(JSON.stringify(ctx).includes('earlier context'));
+      await summarizing;
+      return fauxAssistantMessage('compacted checkpoint');
+    },
+    ctx => {
+      const payload = JSON.stringify(ctx);
+      assert.ok(payload.includes('compacted checkpoint'));
+      assert.ok(payload.includes('current input'));
+      assert.ok(!payload.includes('earlier context'));
+      return fauxAssistantMessage('second answer');
+    },
+  ]);
+  try {
+    await engine.createTask({ prompt: previous, mode: 'assistant', projectId: null, requestId: 'long-first' });
+    await until(engine, task => task.status === 'completed');
+    await engine.createTask({ prompt: current, mode: 'assistant', projectId: null, requestId: 'long-next' });
+    const busy = await until(engine, task => task.assistantActivity?.phase === 'compacting');
+    assert.equal(busy.status, 'running');
+    release();
+    const done = await until(engine, task => task.status === 'completed');
+    assert.equal(done.assistantActivity, undefined);
+    assert.equal(done.result, 'second answer');
+    assert.deepEqual(done.messages?.map(m => m.text), [previous, 'first answer', current, 'second answer']);
+    assert.equal(faux.state.callCount, 3);
+  } finally { release(); await engine.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('background compaction is visible between generations and clears when it ends', () => {
+  const live = { compactions: [{ taskId: 1, trigger: 'threshold', blocking: false, attempt: 1 }] } as LiveState;
+  assert.equal(assistantTranscript([], live).activity?.phase, 'compacting');
+  assert.equal(assistantTranscript([], {}).activity, undefined);
+});
+
+test('a completed thinking-only turn reports a visible error without replaying it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'friday-blank-'));
+  const faux = fauxProvider();
+  const models = createModels(); models.setProvider(faux.provider);
+  faux.setResponses([fauxAssistantMessage([fauxThinking('thinking')], { stopReason: 'stop' })]);
+  const engine = await new Engine(directory, noExecutor, {
+    models, model: { provider: faux.getModel().provider, modelId: faux.getModel().id },
+  }).open();
+  try {
+    await engine.createTask({ prompt: 'hello', mode: 'assistant', projectId: null, requestId: 'blank' });
+    const done = await until(engine, task => task.status === 'failed' || task.status === 'completed');
+    assert.equal(done.status, 'failed');
+    assert.match(done.error ?? '', /没有返回正文/);
+    assert.equal(faux.state.callCount, 1);
   } finally { await engine.close(); await rm(directory, { recursive: true, force: true }); }
 });

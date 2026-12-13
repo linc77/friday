@@ -111,6 +111,7 @@
 "当前设备语音识别暂不可用。" = "Speech recognition is temporarily unavailable on this device.";
 "信息收集中" = "Gathering info";
 "努力工作中" = "Working on it";
+"模型没有返回正文。请重试，或开启新话题。" = "The model returned no text. Try again or start a new topic.";
 "整理思路中" = "Organizing thoughts";
 "稍等一下" = "Just a moment";
 "等你确认" = "Waiting for you";

@@ -15,12 +15,16 @@ struct ConversationDetailView: View {
 
     @FridayPreference("friday.chatDraft") private var message = ""
     @State private var images: [IdeaImage] = []
+    #if os(macOS)
     @State private var requestId = UUID().uuidString
     @State private var sending = false
+    @State private var sendError: String?
+    #else
+    private var sending: Bool { store.mobileDelivery.isSending }
+    #endif
     @State private var startingNewTopic = false
     @State private var switchingWorkspace = false
     @State private var showActivePiDrawer = false
-    @State private var sendError: String?
     @State private var followingEnd = true
     @State private var scrollRequest = 0
     @FocusState private var composerFocused: Bool
@@ -87,7 +91,7 @@ struct ConversationDetailView: View {
         .background { FridayChatBackgroundView().ignoresSafeArea() }
         .fridayMobileBottomBar {
             FridayMobileComposerDock(
-                notice: sendError ?? store.error,
+                notice: store.error,
                 hideSurface: voiceRecorder.isRecording,
                 collapsed: $composerCollapsed,
                 compactPlaceholder: "Friday",
@@ -103,9 +107,9 @@ struct ConversationDetailView: View {
                     isBusy: task?.active == true,
                     focusTrigger: composerFocusTrigger,
                     voiceRecorder: voiceRecorder,
-                    onVoiceSend: { spoken in sendVoice(text: spoken) },
+                    onVoiceSend: { spoken in sendMobile(text: spoken, clearDraft: false) },
                     onStop: { if let task { Task { await store.cancelTask(task.id) } } },
-                    send: send
+                    send: { sendMobile(text: message, clearDraft: true) }
                 )
             }
         }
@@ -247,9 +251,16 @@ struct ConversationDetailView: View {
     #endif
 
     private func transcriptArea(topInset: CGFloat = 0) -> some View {
-        let messages = task.map(displayMessages) ?? []
+        let confirmed = task.map(displayMessages) ?? []
+        #if os(iOS)
+        let messages = confirmed + store.mobileDelivery.entries.map(\.message)
+        #else
+        let messages = confirmed
+        #endif
+        let statusMode = conversationStatus(messages: confirmed)
+        let conversationError = sending ? nil : task?.conversationError
         let rows = ChatMessageTimestamp.annotate(messages, fallbackFirstAt: task?.createdAt, locale: locale)
-        let scrollSignature = "\(messages.count):\(messages.last?.text.count ?? 0):\(delegatedTasks.count):\(delegatedTasks.last?.events.count ?? 0):\(task?.pendingApprovals.count ?? 0):\(task?.status ?? "empty")"
+        let scrollSignature = "\(messages.count):\(messages.last?.text.count ?? 0):\(delegatedTasks.count):\(delegatedTasks.last?.events.count ?? 0):\(task?.pendingApprovals.count ?? 0):\(statusMode != nil):\(conversationError ?? ""):\(task?.status == "needs_project")"
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
                 ScrollView {
@@ -259,15 +270,22 @@ struct ConversationDetailView: View {
                                 .padding(.top, 36)
                         } else {
                             ForEach(rows) { row in
-                                if let timestamp = row.timestampLabel {
-                                    Text(verbatim: timestamp)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(FridayTheme.secondaryText.opacity(0.9))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.top, 4)
-                                        .padding(.bottom, 2)
+                                VStack(alignment: .leading, spacing: 14) {
+                                    if let timestamp = row.timestampLabel {
+                                        Text(verbatim: timestamp)
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(FridayTheme.secondaryText.opacity(0.9))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.top, 4)
+                                            .padding(.bottom, 2)
+                                    }
+                                    MessageBubbleView(store: store, message: row.message, workspacePath: task?.cwd ?? "")
+                                    #if os(iOS)
+                                    if let entry = store.mobileDelivery.entries.first(where: { $0.message.id == row.id }) {
+                                        deliveryStatus(entry)
+                                    }
+                                    #endif
                                 }
-                                MessageBubbleView(store: store, message: row.message, workspacePath: task?.cwd ?? "")
                             }
 
                             if !delegatedTasks.isEmpty {
@@ -286,16 +304,11 @@ struct ConversationDetailView: View {
                                 ApprovalCardView(store: store, taskId: task.id, approval: approval)
                             }
 
-                            if task.active && task.pendingApprovals.isEmpty,
-                               let statusMode = assistantStatusMode(task, messages: messages) {
-                                AssistantStatusBubbleView(mode: statusMode)
-                            }
-
-                            if let error = task.error, !error.isEmpty {
+                            if let conversationError {
                                 HStack(alignment: .top, spacing: 8) {
                                     FridaySymbolImage(systemName: "exclamationmark.triangle.fill")
                                         .foregroundStyle(.orange)
-                                    Text(verbatim: error)
+                                    Text(fridayString: conversationError)
                                         .font(.callout)
                                         .foregroundStyle(.orange)
                                         .textSelection(.enabled)
@@ -306,6 +319,9 @@ struct ConversationDetailView: View {
                             }
                         }
 
+                        if let statusMode {
+                            AssistantStatusBubbleView(mode: statusMode)
+                        }
                         Color.clear.frame(height: 1).id("conversation-bottom")
                     }
                     #if os(iOS)
@@ -327,9 +343,14 @@ struct ConversationDetailView: View {
                 #endif
                 .onChange(of: scrollSignature) { _, _ in
                     if followingEnd {
+                        #if os(iOS)
+                        // Avoid competing animated offsets as lazy rows resolve their heights.
+                        proxy.scrollTo("conversation-bottom", anchor: .bottom)
+                        #else
                         withAnimation(.easeOut(duration: 0.15)) {
                             proxy.scrollTo("conversation-bottom", anchor: .bottom)
                         }
+                        #endif
                     }
                 }
                 .onChange(of: scrollRequest) { _, _ in
@@ -467,7 +488,6 @@ struct ConversationDetailView: View {
             }
         }
     }
-    #endif
 
     private func send() {
         guard canSend else { return }
@@ -477,9 +497,6 @@ struct ConversationDetailView: View {
         sending = true
         sendError = nil
         followingEnd = true
-        #if os(iOS)
-        composerCollapsed = false
-        #endif
         Task {
             do {
                 _ = try await store.sendMainMessage(text: text, requestId: reqId, images: attached)
@@ -494,23 +511,37 @@ struct ConversationDetailView: View {
         }
     }
 
-    #if os(iOS)
-    private func sendVoice(text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, store.connected, !sending, task?.active != true else { return }
-        let reqId = UUID().uuidString
-        sending = true
-        sendError = nil
+    #else
+    private func sendMobile(text: String, clearDraft: Bool) {
+        guard store.connected, task?.active != true,
+              let outgoing = store.mobileDelivery.begin(text: text) else { return }
+        if clearDraft { message = "" }
         followingEnd = true
         composerCollapsed = false
-        Task {
-            do {
-                _ = try await store.sendMainMessage(text: trimmed, requestId: reqId, images: [])
-                scrollRequest += 1
-            } catch {
-                sendError = error.localizedDescription
+        store.sendMobileMessage(outgoing)
+    }
+
+    @ViewBuilder
+    private func deliveryStatus(_ entry: MobileChatDelivery.Entry) -> some View {
+        if entry.status == .waitingForSync {
+            Text(friday: "等待同步")
+                .font(.caption)
+                .foregroundStyle(FridayTheme.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        } else if case .failed(let reason) = entry.status {
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(fridayString: reason).foregroundStyle(.orange)
+                HStack(spacing: 16) {
+                    Button(friday: "关闭") { store.mobileDelivery.dismissFailure(id: entry.message.id) }
+                    Button(friday: "重试发送") {
+                        guard let outgoing = store.mobileDelivery.retry(id: entry.message.id) else { return }
+                        store.sendMobileMessage(outgoing)
+                    }
+                    .disabled(!store.connected || sending || task?.active == true)
+                }
             }
-            sending = false
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -518,7 +549,6 @@ struct ConversationDetailView: View {
         task?.active != true
             && !sending
             && !voiceRecorder.isRecording
-            && sendError == nil
             && store.error == nil
             && message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -547,7 +577,12 @@ struct ConversationDetailView: View {
         }
     }
 
-    private func assistantStatusMode(_ task: WorkItem, messages: [ChatMessage]) -> AssistantStatusMode? {
+    private func conversationStatus(messages: [ChatMessage]) -> AssistantStatusMode? {
+        #if os(iOS)
+        if let label = store.mobileDelivery.progressLabel { return .status(label) }
+        #endif
+        guard let task, task.active, task.pendingApprovals.isEmpty else { return nil }
+        if task.assistantActivity?.phase == "compacting" { return .status("正在压缩上下文") }
         if let last = messages.last, last.role == "assistant" {
             // While the assistant bubble itself is actively streaming text, avoid a duplicate status bubble.
             if last.streaming == true, !last.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -566,7 +601,6 @@ struct ConversationDetailView: View {
         case "tools", "preparingTool": return "信息收集中"
         case "thinking", "preparing": return "努力工作中"
         case "responding": return "努力工作中"
-        case "compacting": return "整理思路中"
         case "retrying": return "稍等一下"
         default: return "努力工作中"
         }

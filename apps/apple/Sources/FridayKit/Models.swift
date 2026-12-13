@@ -174,6 +174,20 @@ struct WorkItem: Codable, Identifiable, Equatable {
     var unread: Bool? = nil
     var readAt: String? = nil
 
+    // Older hosts mark a thinking-only, truncated turn as completed.
+    var conversationError: String? {
+        if let error, !error.isEmpty { return error }
+        guard status == "completed", result == "已完成。", let messages,
+              let last = messages.last, last.role == "assistant", last.thinking?.isEmpty == false,
+              last.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              last.tools?.isEmpty != false,
+              let user = messages.lastIndex(where: { $0.role == "user" }),
+              messages[user...].dropFirst().allSatisfy({
+                  $0.role == "assistant" && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.tools?.isEmpty != false
+              }) else { return nil }
+        return "模型没有返回正文。请重试，或开启新话题。"
+    }
+
     var active: Bool { status == "queued" || status == "running" || status == "waiting" }
     var isPinned: Bool { pinnedAt != nil }
     var isArchived: Bool { archivedAt != nil }

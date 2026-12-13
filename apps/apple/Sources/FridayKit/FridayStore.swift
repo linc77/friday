@@ -44,6 +44,7 @@ final class FridayStore {
     @ObservationIgnored private var retryNoteImageUploads: Set<String> = []
     @ObservationIgnored private var noteSyncState = NoteSyncState()
     #if os(iOS)
+    var mobileDelivery = MobileChatDelivery()
     @ObservationIgnored private var backgroundSyncTaskID: UIBackgroundTaskIdentifier = .invalid
     #endif
 
@@ -171,6 +172,9 @@ final class FridayStore {
         snapshotIdentity = identity
         ideas = state.ideas
         tasks = state.tasks
+        #if os(iOS)
+        reconcileMobileDelivery()
+        #endif
         projects = state.projects
         memories = state.memories
         revision = state.revision
@@ -200,6 +204,9 @@ final class FridayStore {
                 }
             }
         }
+        #if os(iOS)
+        reconcileMobileDelivery()
+        #endif
         if let ideas = patch.ideas { self.ideas = ideas }
         if let projects = patch.projects { self.projects = projects }
         if let memories = patch.memories { self.memories = memories }
@@ -234,6 +241,7 @@ final class FridayStore {
     }
 
     private func fetchState(identity: String) async throws {
+        let startingRevision = revision
         var req = try connection.request("/api/state")
         if snapshotIdentity == identity, let etag = cachedETag {
             req.setValue(etag, forHTTPHeaderField: "If-None-Match")
@@ -250,6 +258,8 @@ final class FridayStore {
             throw ConnectionError.http(failure?.error ?? "服务暂时无法响应", statusCode: http.statusCode)
         }
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        // A slow fallback GET must not roll back a newer streamed reply.
+        if revision != startingRevision, snapshot.revision < revision, snapshot.serviceId == serviceId { return }
         apply(snapshot)
         let etag = http.value(forHTTPHeaderField: "ETag")
         cachedETag = etag
@@ -265,6 +275,9 @@ final class FridayStore {
         connected = false
         noteRetryTask?.cancel(); noteRetryTask = nil; noteRetryAttempt = 0
         if streamIdentity != connectionIdentity {
+            #if os(iOS)
+            mobileDelivery = MobileChatDelivery()
+            #endif
             notesSupported = false
             cachedETag = nil
             noteSyncTask?.cancel(); noteSyncTask = nil
@@ -572,6 +585,40 @@ final class FridayStore {
     }
 
     func sendMainMessage(text: String, requestId: String, projectId: String? = nil, ideaId: String? = nil, images: [IdeaImage] = []) async throws -> String {
+        let id = try await postMainMessage(text: text, requestId: requestId, projectId: projectId, ideaId: ideaId, images: images)
+        await refresh()
+        return id
+    }
+
+    #if os(iOS)
+    private func reconcileMobileDelivery() {
+        guard !mobileDelivery.entries.isEmpty, let main = mainConversation else { return }
+        mobileDelivery.reconcile(with: main.messages ?? [], lastRequestId: main.lastRequestId)
+    }
+
+    func sendMobileMessage(_ message: ChatMessage) {
+        let identity = connectionIdentity
+        Task {
+            guard identity == connectionIdentity else { return }
+            do {
+                _ = try await postMainMessage(text: message.text, requestId: message.id)
+            } catch {
+                mobileDelivery.finish(id: message.id, error: error.localizedDescription)
+                return
+            }
+            guard mobileDelivery.finish(id: message.id) else { return }
+            // Give the 200 ms event stream two ticks before fetching a full snapshot.
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard identity == connectionIdentity,
+                  mobileDelivery.entries.contains(where: { $0.message.id == message.id }) else { return }
+            await refresh()
+            // Keep the receipt without indefinitely disabling the composer on sync failure.
+            mobileDelivery.syncDelayed(id: message.id)
+        }
+    }
+    #endif
+
+    private func postMainMessage(text: String, requestId: String, projectId: String? = nil, ideaId: String? = nil, images: [IdeaImage] = []) async throws -> String {
         let identity = connectionIdentity
         try await uploadImages(images)
         guard connectionIdentity == identity else { throw ConnectionError.message("主机连接已切换") }
@@ -581,7 +628,6 @@ final class FridayStore {
         if let ideaId { body["ideaId"] = ideaId }
         let response = try await connection.decode(IDResponse.self, "/api/session/message", method: "POST", body: body)
         guard connectionIdentity == identity else { throw ConnectionError.message("主机连接已切换") }
-        await refresh()
         return response.id
     }
 

@@ -41,6 +41,16 @@ struct SnapshotStreamTests {
         let item = try JSONDecoder().decode(WorkItem.self, from: Data(taskPayload.utf8))
         precondition(item.agent == "friday" && item.messages?.count == 2 && !item.active, "Core conversation WorkItem must decode cleanly")
 
+        var truncated = try JSONDecoder().decode(WorkItem.self, from: Data(taskPayload
+            .replacingOccurrences(of: #""result":"你好！""#, with: #""result":"已完成。""#).utf8))
+        let hidden = ChatMessage(id: "a2", role: "assistant", text: "", thinking: "...")
+        truncated.messages?.append(hidden)
+        precondition(truncated.conversationError == nil, "Do not obscure a visible answer")
+        truncated.messages = [ChatMessage(id: "u2", role: "user", text: "hello"), hidden]
+        precondition(truncated.conversationError != nil, "Old hosts can report success without any visible reply")
+        truncated.messages?.append(ChatMessage(id: "divider", role: "divider", text: "new topic"))
+        precondition(truncated.conversationError == nil)
+
         print("Swift SSE and core model compatibility checks passed")
     }
 }

@@ -164,6 +164,11 @@ export class ModelConnection {
     return { name: field(value.name, '供应商名称', 100), baseUrl, apiKey: apiKey(key) };
   }
   private async fetchModels(settings: Awaited<ReturnType<ModelConnection['draft']>>, signal: AbortSignal): Promise<APIModel[]> {
+    // Gateway catalogs often omit context limits. Retain a saved window only
+    // for the same account, endpoint and model, preferring fresh provider data.
+    const saved = this.settings;
+    const windows = new Map(saved && saved.baseUrl === settings.baseUrl && saved.apiKey === settings.apiKey
+      ? saved.models.map(item => [item.id, item.contextWindow] as const) : []);
     const found = new Map<string, APIModel>();
     let after = '';
     for (let page = 0; page < 100; page++) {
@@ -182,7 +187,7 @@ export class ModelConnection {
         if (!value || typeof value.id !== 'string' || !value.id.trim() || value.id.length > 512 || /[\x00-\x20\x7f]/.test(value.id)) continue;
         const limit = (number: unknown) => Number.isSafeInteger(number) && Number(number) > 0 ? Number(number) : undefined;
         found.set(value.id, { id: value.id, name: typeof value.name === 'string' && value.name.trim() ? value.name.slice(0, 200) : value.id,
-          contextWindow: limit(value.context_window ?? value.context_length), maxTokens: limit(value.max_output_tokens ?? value.top_provider?.max_completion_tokens),
+          contextWindow: limit(value.context_window ?? value.context_length) ?? limit(windows.get(value.id)), maxTokens: limit(value.max_output_tokens ?? value.top_provider?.max_completion_tokens),
           vision: Array.isArray(value.input_modalities) && value.input_modalities.includes('image') });
       }
       if (found.size > 20000) throw new Error('供应商返回的模型数量过多。');

@@ -355,7 +355,7 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, Connecti
     @State private var startingNewTopic = false
 
     private var canStartNewTopic: Bool {
-        guard store.connected, !startingNewTopic, let main = store.mainConversation, !main.active else { return false }
+        guard store.connected, !startingNewTopic, !store.mobileDelivery.isSending, let main = store.mainConversation, !main.active else { return false }
         return !(main.messages ?? []).isEmpty
     }
 

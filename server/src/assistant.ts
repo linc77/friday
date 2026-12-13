@@ -261,7 +261,10 @@ export class FridayAssistant {
       if (!rawAnswerText.trim() && !workspaceRequest) {
         const lastAssistant = [...answerMessages].reverse().find(message => message.role === 'assistant');
         if (lastAssistant?.role === 'assistant' && lastAssistant.stopReason === 'length') {
-          throw new Error('当前对话上下文已接近模型长度上限，模型未能生成有效回复。请点击右上角「新话题」重置上下文，或在 Providers 中检查所选模型。');
+          throw new Error('回复达到长度上限，模型没有返回正文。请开启新话题，或检查模型的上下文和输出限制。');
+        }
+        if (lastAssistant?.role === 'assistant' && !lastAssistant.content.some(part => part.type === 'toolCall')) {
+          throw new Error('模型没有返回正文，请检查模型设置后重试。');
         }
       }
       return rawAnswerText || workspaceRequest || '已完成。';

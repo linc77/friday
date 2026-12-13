@@ -210,3 +210,25 @@ test('official DeepSeek aliases inherit 1M context while third-party gateways st
     assert.equal(officialModel?.contextWindow, 1000000);
   } finally { await connection.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('saved context windows survive incomplete catalogs only on the same gateway and key', async () => {
+  const root = await directory();
+  let windowSize: number | undefined = 1_000_000;
+  const connection = new ModelConnection(root, async input => String(input).endsWith('/models')
+    ? Response.json({ data: [{ id: draft.model, context_window: windowSize }, { id: 'other' }] })
+    : completion());
+  try {
+    await connection.save(draft);
+    windowSize = undefined;
+    await connection.save({ ...draft, apiKey: '' });
+    assert.equal(connection.models.getModel(connection.model.provider, draft.model)?.contextWindow, 1_000_000);
+    assert.equal(connection.models.getModel(connection.model.provider, 'other')?.contextWindow, 32768);
+    for (const change of [{ apiKey: 'alternate' }, { baseUrl: 'https://other.example/v1' }]) {
+      const updated = await connection.discover({ ...draft, ...change });
+      assert.equal(updated.models.find(m => m.id === draft.model)?.contextWindow, undefined);
+    }
+    windowSize = 128000;
+    await connection.save(draft);
+    assert.equal(connection.models.getModel(connection.model.provider, draft.model)?.contextWindow, 128000);
+  } finally { await connection.close(); await rm(root, { recursive: true, force: true }); }
+});

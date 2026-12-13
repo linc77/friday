@@ -125,12 +125,14 @@ export function assistantTranscript(entries: readonly EntryRecord[], live?: Live
     if (['preparing', 'pending', 'running'].includes(tool.status)) tool.status = 'interrupted';
   }
   let activity: AssistantActivity | undefined;
-  if (live?.run) {
+  if (live?.compactions?.length) {
+    // Durable may compact in parallel with generation or between two runs.
+    activity = { phase: 'compacting', round: (live.run?.turns ?? 0) + 1 };
+  } else if (live?.run) {
     const content = live.generation?.message?.content;
     const last = content?.at(-1);
     const tool = live.tools?.find(tool => tool.status !== 'done');
-    const phase = live.compactions?.some(value => value.blocking) ? 'compacting'
-      : live.generation?.retry ? 'retrying' : tool ? 'tools'
+    const phase = live.generation?.retry ? 'retrying' : tool ? 'tools'
       : last?.type === 'thinking' ? 'thinking' : last?.type === 'text' ? 'responding'
       : last?.type === 'toolCall' ? 'preparingTool' : 'preparing';
     activity = { phase, round: live.run.turns + 1, ...(tool ? { tool: tool.name } : {}) };
