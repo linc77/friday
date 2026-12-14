@@ -1,6 +1,15 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 enum FridayChatBackground: String, CaseIterable, Identifiable, Sendable {
+    #if os(macOS)
+    case meadow
+    static let defaultBackground: Self = .meadow
+    #else
+    static let defaultBackground: Self = .morningMist
+    #endif
     case morningMist
     case clearSky
     case warmSun
@@ -12,6 +21,9 @@ enum FridayChatBackground: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
+        #if os(macOS)
+        case .meadow: "浅蓝线稿"
+        #endif
         case .morningMist: "晨雾"
         case .clearSky: "晴空"
         case .warmSun: "暖阳"
@@ -22,14 +34,29 @@ enum FridayChatBackground: String, CaseIterable, Identifiable, Sendable {
     }
 
     var hasWallpaper: Bool { self != .none }
+
+    #if os(macOS)
+    func userBubbleFill(isDark: Bool) -> Color {
+        switch self {
+        case .none: FridayTheme.accent.opacity(0.11)
+        case .meadow: FridayTheme.color(isDark ? 0x284A70 : 0xE2F2FF)
+        default: FridayTheme.color(isDark ? 0x334A73 : 0xD9EBFF).opacity(0.92)
+        }
+    }
+    #endif
 }
 
-/// Soft ambient gradient wallpaper shared across app modules, automatically adapting to light, dark, and Midnight.
+/// The Mac draws this once behind the whole window. Settings previews use the same crop and tint.
 struct FridayChatBackgroundView: View {
     var override: FridayChatBackground? = nil
     var fallback: Color? = nil
-    @FridayPreference(FridayPreferenceKeys.chatBackground) private var stored: FridayChatBackground = .morningMist
+    @FridayPreference(FridayPreferenceKeys.chatBackground) private var stored: FridayChatBackground = .defaultBackground
     @Environment(\.colorScheme) private var colorScheme
+
+    #if os(macOS)
+    private static let meadowImage = Bundle.module.url(forResource: "FridayMeadow", withExtension: "jpg")
+        .flatMap { NSImage(contentsOf: $0) }
+    #endif
 
     private var selection: FridayChatBackground { override ?? stored }
 
@@ -45,6 +72,24 @@ struct FridayChatBackgroundView: View {
         switch selection {
         case .none:
             fallback ?? FridayTheme.conversationCanvas
+        #if os(macOS)
+        case .meadow:
+            FridayTheme.adaptive(light: 0xDEEEFF, dark: 0x0B192C, midnight: 0x0A1020)
+                .overlay {
+                    if let image = Self.meadowImage {
+                        // Keep the original linework and shade it in a single blue palette.
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .grayscale(1)
+                            .brightness(0.085)
+                            .colorMultiply(FridayTheme.color(0xCBE5FF))
+                            .opacity(isDark ? (FridayTheme.isMidnight ? 0.12 : 0.19) : 0.86)
+                    }
+                }
+                .clipped()
+                .accessibilityHidden(true)
+        #endif
         case .morningMist:
             ambientGradient(
                 top: isDark ? FridayTheme.color(0x141F30) : FridayTheme.color(0xCFE1F7),

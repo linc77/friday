@@ -19,7 +19,18 @@ enum FridaySection: String, CaseIterable, Identifiable {
 
 @MainActor
 final class FridayNavigation: ObservableObject {
-    @Published var section: FridaySection = .chat
+    @Published var section: FridaySection = .chat {
+        didSet {
+            if section != .chat { lastSidebarSection = section }
+        }
+    }
+    private var lastSidebarSection: FridaySection = .inbox
+
+    var showsSidebar: Bool { section != .chat }
+
+    func toggleSidebar() {
+        section = showsSidebar ? .chat : lastSidebarSection
+    }
 }
 
 @MainActor
@@ -38,7 +49,7 @@ public struct FridayRootView: View {
     @State private var voiceRecorder = MobileVoiceRecorder()
     #endif
     #if os(macOS)
-    @State private var settingsSection: FridaySettingsSection = .general
+    @State private var settingsSection: FridaySettingsSection?
     #endif
 
     public init() { _store = State(initialValue: FridayStore()) }
@@ -53,24 +64,39 @@ public struct FridayRootView: View {
     public var body: some View {
         Group {
             #if os(macOS)
-            HStack(spacing: 0) {
-                sidebar
-                VStack(spacing: 0) {
-                    if let error = store.error { errorBanner(error) }
-                    content
+            GeometryReader { geometry in
+                let sidebarWidth = min(geometry.size.width / 2, 760)
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        if let error = store.error {
+                            errorBanner(error)
+                                .padding(.top, FridayTheme.desktopToolbarHeight)
+                        }
+                        conversationView
+                            .id(store.connectionIdentity)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(width: geometry.size.width - (navigation.showsSidebar ? sidebarWidth : 0))
+                    .overlay(alignment: .top) { desktopToolbar }
+                    .clipped()
+
+                    desktopSidebar
+                        .frame(width: sidebarWidth)
+                        .frame(width: navigation.showsSidebar ? sidebarWidth : 0, alignment: .leading)
+                        .clipped()
+                        .allowsHitTesting(navigation.showsSidebar)
+                        .accessibilityHidden(!navigation.showsSidebar)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .modifier(FridayReadingSurface(isContainer: navigation.section == .chat || navigation.section == .settings))
-                .padding([.top, .trailing, .bottom], FridayTheme.windowEdgeInset)
-            }
-            .overlay(alignment: .top) {
-                FridayWindowDragRegion()
-                    .frame(height: FridayTheme.windowDragHeight)
-                    .padding(.leading, FridayTheme.sidebarWidth)
-                    .accessibilityHidden(true)
+                .overlay(alignment: .topTrailing) { sidebarToggle }
             }
             .ignoresSafeArea(.container, edges: .top)
-            .background { FridayWindowBackground().ignoresSafeArea() }
+            .background {
+                FridayChatBackgroundView()
+                    .background { FridayWindowConfiguration() }
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .toolbarBackground(.hidden, for: .windowToolbar)
             .frame(minWidth: 920, minHeight: 620)
             #else
@@ -155,9 +181,66 @@ public struct FridayRootView: View {
     }
 
     #if os(macOS)
-    private var sidebar: some View {
-        FridaySidebar(navigation: navigation, activeCount: store.activeMainCount)
-            .equatable()
+    private var desktopToolbar: some View {
+        HStack(spacing: 12) {
+            Color.clear
+                .frame(width: FridayTheme.trafficLightGroupWidth)
+                .allowsHitTesting(false)
+            FridayConversationToolbar(store: store)
+            // Keep the drag target and its arrow cursor clear of the top resize edge.
+            FridayWindowDragRegion()
+                .frame(minWidth: 24, maxWidth: .infinity)
+                .frame(height: 44)
+                .accessibilityHidden(true)
+            if !navigation.showsSidebar {
+                Color.clear.frame(width: 40).allowsHitTesting(false)
+            }
+        }
+        .padding(.horizontal, FridayTheme.windowEdgeInset)
+        .frame(height: FridayTheme.desktopToolbarHeight)
+    }
+
+    private var sidebarToggle: some View {
+        let label = Text(fridayString: navigation.showsSidebar ? "收起侧栏" : "展开侧栏")
+        return Button(action: navigation.toggleSidebar) {
+            FridaySymbolImage(systemName: "sidebar.right")
+                .font(.system(size: 17))
+                .frame(width: 40, height: 40)
+                .contentShape(Circle())
+        }
+        .buttonStyle(FridaySectionButtonStyle(selected: false))
+        .fridayFloatingSurface()
+        .accessibilityLabel(label)
+        .help(label)
+        .padding(.trailing, FridayTheme.windowEdgeInset)
+        .padding(.top, 12)
+    }
+
+    private var desktopSidebar: some View {
+        VStack(spacing: 0) {
+            if navigation.showsSidebar {
+                FridaySectionPicker(selection: $navigation.section)
+                    .frame(height: FridayTheme.desktopToolbarHeight)
+            }
+            // Keep the page cache mounted. The empty selection detaches editors
+            // and their keyboard shortcuts while the sidebar is closed.
+            FridayModuleContainer(selection: navigation.section, scope: store.connectionIdentity) {
+                switch navigation.section {
+                case .chat: EmptyView()
+                case .inbox: inbox
+                case .settings: FridaySettingsView(store: store, selection: $settingsSection)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(.trailing, 6)
+        .background {
+            if navigation.showsSidebar {
+                FridaySidebarBackground()
+                    .padding([.vertical, .trailing], 6)
+                    .allowsHitTesting(false)
+            }
+        }
     }
     #endif
 
@@ -193,44 +276,22 @@ public struct FridayRootView: View {
         }
         .font(.caption)
         .padding(12)
-        .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+        .background(FridayTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+        .frame(maxWidth: FridayTheme.contentWidth)
         .padding(.horizontal, 20)
-        .padding(.top, 8)
-    }
-
-    @ViewBuilder private var content: some View {
-        #if os(macOS)
-        FridayModuleContainer(selection: navigation.section, scope: store.connectionIdentity) {
-            moduleContent(navigation.section)
-        }
-        #else
-        moduleContent(navigation.section)
-        #endif
-    }
-
-    @ViewBuilder private func moduleContent(_ section: FridaySection) -> some View {
-        switch section {
-        case .chat:
-            #if os(macOS)
-            conversationView
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .fridayPaneSurface()
-            #else
-            conversationView
-            #endif
-        case .inbox: inbox
-        case .settings:
-            #if os(macOS)
-            FridaySettingsView(store: store, selection: $settingsSection)
-            #else
-            ConnectionView(store: store)
-            #endif
-        }
+        .padding(.bottom, 10)
     }
 
     private var inbox: some View {
         InboxView(store: store) { idea in
-            Task { if await store.delegate(idea) != nil { openMainSession() } }
+            Task {
+                guard await store.delegate(idea) != nil else { return }
+                #if os(macOS)
+                // Keep the source note alongside Friday's response on handoff.
+                guard idea.taskId != nil else { return }
+                #endif
+                openMainSession()
+            }
         }
     }
 
@@ -238,7 +299,8 @@ public struct FridayRootView: View {
         #if os(iOS)
         ConversationDetailView(store: store, voiceRecorder: voiceRecorder)
         #else
-        ConversationDetailView(store: store)
+        ConversationDetailView(store: store, showsSidebar: navigation.showsSidebar,
+                               toolbarInset: store.error == nil ? FridayTheme.desktopToolbarHeight : 0)
         #endif
     }
 
@@ -252,88 +314,85 @@ public struct FridayRootView: View {
 }
 
 #if os(macOS)
-private struct FridaySidebar: View, Equatable {
-    @ObservedObject var navigation: FridayNavigation
-    let activeCount: Int
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.navigation === rhs.navigation && lhs.activeCount == rhs.activeCount
-    }
+private struct FridaySidebarBackground: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 9) {
-                FridayMark(size: 24)
-                Text("Friday")
-                    .font(.system(size: 14, weight: .semibold))
-                Spacer(minLength: 0)
+        let shape = RoundedRectangle(cornerRadius: FridayTheme.cornerRadius, style: .continuous)
+        if reduceTransparency || contrast == .increased || FridayTheme.isMidnight {
+            shape.fill(FridayTheme.canvas)
+        } else {
+            shape.fill(.thinMaterial)
+                .overlay { shape.fill(FridayTheme.adaptive(light: 0xDEEEFF, dark: 0x11233A, midnight: 0x101827).opacity(0.24)) }
+        }
+    }
+}
+
+private struct FridaySectionPicker: View {
+    @Binding var selection: FridaySection
+
+    var body: some View {
+        HStack(spacing: 2) {
+            FridaySectionButton(section: .inbox, selection: $selection)
+            FridaySectionButton(section: .settings, selection: $selection)
+        }
+        .padding(4)
+        .fixedSize()
+        .fridayFloatingSurface()
+    }
+}
+
+private struct FridaySectionButton: View {
+    let section: FridaySection
+    @Binding var selection: FridaySection
+    @State private var activation = 0
+
+    private var selected: Bool { selection == section }
+
+    var body: some View {
+        Button {
+            activation += 1
+            if !selected { selection = section }
+        } label: {
+            HStack(spacing: 6) {
+                FridaySidebarSymbolImage(systemName: section.icon, motion: section == .settings ? .rotate : .drawOn)
+                    .fridaySidebarSymbolFeedback(value: activation)
+                    .font(.system(size: 13))
+                    .frame(width: 15)
+                    .accessibilityHidden(true)
+                Text(fridayString: section.rawValue)
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
             }
             .padding(.horizontal, 12)
-            .padding(.top, 42)
-            .padding(.bottom, 12)
-
-            ForEach(FridaySection.allCases) { item in
-                let selected = navigation.section == item
-                Button {
-                    navigation.section = item
-                } label: {
-                    HStack(spacing: 9) {
-                        if item == .chat {
-                            FridaySymbolImage(systemName: item.icon)
-                                .font(.system(size: 13.5, weight: .regular))
-                                .frame(width: 18)
-                        } else {
-                            FridaySidebarSymbolImage(systemName: item.icon, motion: item == .settings ? .rotate : .drawOn)
-                                .font(.system(size: 13.5, weight: .regular))
-                                .frame(width: 18)
-                        }
-                        Text(fridayString: item.rawValue)
-                            .font(.system(size: 13, weight: selected ? .medium : .regular))
-                        Spacer(minLength: 0)
-                        if item == .chat && activeCount > 0 {
-                            Text("\(activeCount)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(FridayTheme.accent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(FridayTheme.accent.opacity(0.12), in: Capsule())
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .contentShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(FridaySidebarButtonStyle(selected: selected))
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-            Spacer(minLength: 0)
+            .frame(height: 32)
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 14)
-        .frame(width: FridayTheme.sidebarWidth)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .buttonStyle(FridaySectionButtonStyle(selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-private struct FridaySidebarButtonStyle: ButtonStyle {
+private struct FridaySectionButtonStyle: ButtonStyle {
     let selected: Bool
+
     func makeBody(configuration: Configuration) -> some View {
-        FridaySidebarButtonBody(configuration: configuration, selected: selected)
+        FridaySectionButtonBody(configuration: configuration, selected: selected)
     }
 }
 
-private struct FridaySidebarButtonBody: View {
+private struct FridaySectionButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let selected: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovering = false
 
     var body: some View {
+        let selectedOpacity = contrast == .increased ? 0.22 : 0.10
+        let fill = configuration.isPressed ? 0.17 : selected ? selectedOpacity : hovering ? 0.055 : 0
         configuration.label
-            .foregroundStyle(selected ? FridayTheme.foreground : FridayTheme.secondaryText)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(.primary.opacity(selected ? 0.08 : (configuration.isPressed ? 0.09 : (hovering ? 0.045 : 0))))
-            )
+            .foregroundStyle(FridayTheme.foreground.opacity(selected || hovering || contrast == .increased ? 1 : 0.74))
+            .background(FridayTheme.foreground.opacity(fill), in: Capsule())
             .onHover { hovering = $0 }
             .fridayInteractiveCursor()
     }
