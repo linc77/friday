@@ -50,7 +50,7 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSHealthShareUsageDescription</key>
-	<string>读取你选择的睡眠、步数、活动能量、静息心率和运动分钟，与你的 Friday 主机同步，用于每天的健康分享。</string>
+	<string>读取心率变异性（RMSSD）估算压力。可单独读取训练结束时间标出恢复期，也可选用心率、睡眠和体能训练辅助解读。仅授权主机解读后才向主机和指定模型发送压力摘要。另行开启每日健康同步后，你选择的睡眠、步数、活动能量、静息心率和运动分钟会同步到 Friday 主机。</string>
 	<key>FridayPushEnabled</key>
 	<true/>
 	<key>FridayPushEnvironment</key>

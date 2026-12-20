@@ -64,6 +64,7 @@ final class HealthSync: ObservableObject {
             start(); await sync()
         } else {
             UserDefaults.standard.set(false, forKey: enabledKey(server)); UserDefaults.standard.set(true, forKey: revokingKey(server))
+            if case .host = HealthCoach.shared.mode { HealthCoach.shared.setMode(.off) }
             start(); status = "已停止本机健康采集"
             if let file = try? outbox(server) { try? FileManager.default.removeItem(at: file) }
             for type in types { health.disableBackgroundDelivery(for: type) { _, _ in } }
@@ -118,7 +119,7 @@ final class HealthSync: ObservableObject {
         let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         _ = try await connection.data("/api/health/snapshot", method: "POST", body: body)
     }
-    private func dailyQuantity(_ identifier: HKQuantityTypeIdentifier, unit: HKUnit, average: Bool = false, start: Date, end: Date, calendar: Calendar) async throws -> [String: Double] {
+    func dailyQuantity(_ identifier: HKQuantityTypeIdentifier, unit: HKUnit, average: Bool = false, start: Date, end: Date, calendar: Calendar) async throws -> [String: Double] {
         try await withCheckedThrowingContinuation { continuation in
             let query = HKStatisticsCollectionQuery(quantityType: HKQuantityType(identifier), quantitySamplePredicate: HKQuery.predicateForSamples(withStart: start, end: end), options: average ? .discreteAverage : .cumulativeSum, anchorDate: start, intervalComponents: DateComponents(day: 1))
             query.initialResultsHandler = { _, collection, error in
@@ -133,7 +134,7 @@ final class HealthSync: ObservableObject {
             health.execute(query)
         }
     }
-    private func sleeps(start: Date, end: Date) async throws -> [(Date, Date)] {
+    func sleeps(start: Date, end: Date) async throws -> [(Date, Date)] {
         try await withCheckedThrowingContinuation { continuation in
             let query = HKSampleQuery(sampleType: HKCategoryType(.sleepAnalysis), predicate: HKQuery.predicateForSamples(withStart: start, end: end), limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, error in
                 if let error { continuation.resume(throwing: error); return }
@@ -143,12 +144,12 @@ final class HealthSync: ObservableObject {
             health.execute(query)
         }
     }
-    nonisolated private static func dateKey(_ date: Date, calendar: Calendar) -> String {
+    nonisolated static func dateKey(_ date: Date, calendar: Calendar) -> String {
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
     }
     private func collect() async throws -> HealthUpload {
-        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = .current
+        let calendar = Calendar(identifier: .gregorian)
         let end = Date(); let today = calendar.startOfDay(for: end)
         let start = calendar.date(byAdding: .day, value: -13, to: today)!
         async let steps = dailyQuantity(.stepCount, unit: .count(), start: start, end: end, calendar: calendar)
@@ -184,6 +185,7 @@ public final class FridayPhoneDelegate: NSObject, UIApplicationDelegate, UNUserN
     public func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         HealthSync.shared.start()
+        HealthCoach.shared.start()
         return true
     }
     public func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -196,6 +198,13 @@ public final class FridayPhoneDelegate: NSObject, UIApplicationDelegate, UNUserN
     }
     public func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
     public func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if response.notification.request.content.userInfo["healthCheckIn"] as? Bool == true {
+            await MainActor.run {
+                UserDefaults.standard.set(true, forKey: "friday.openHealth")
+                NotificationCenter.default.post(name: .fridayOpenHealth, object: nil)
+            }
+            return
+        }
         guard let id = response.notification.request.content.userInfo["taskId"] as? String else { return }
         await MainActor.run {
             UserDefaults.standard.set(id, forKey: "friday.openConversation")
@@ -206,4 +215,7 @@ public final class FridayPhoneDelegate: NSObject, UIApplicationDelegate, UNUserN
 #endif
 
 import Foundation
-extension Notification.Name { static let fridayOpenConversation = Notification.Name("friday.openConversation") }
+extension Notification.Name {
+    static let fridayOpenHealth = Notification.Name("friday.openHealth")
+    static let fridayOpenConversation = Notification.Name("friday.openConversation")
+}

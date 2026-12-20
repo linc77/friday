@@ -32,7 +32,7 @@ struct HealthSettingsView: View {
                 Text(friday: "在已配对 iPhone 的「健康与主动分享」中开启健康同步。手机解锁并连通主机后会补同步，系统后台运行不保证准点。")
                     .font(.caption).foregroundStyle(.secondary)
                 #endif
-                Text(friday: "只读取睡眠、步数、活动能量、静息心率和运动分钟。缺失数据保持未知；健康摘要与明确保存的长期记忆分开。")
+                Text(friday: "每日摘要同步睡眠、步数、活动能量、静息心率和运动分钟。压力摘要需要在手机健康页另行授权。")
                     .font(.caption).foregroundStyle(.secondary)
             } header: { Text(friday: "健康数据") }
             Section {

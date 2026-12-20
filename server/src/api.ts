@@ -12,6 +12,7 @@ import { activeStatuses, isApprovalDecision, type Idea, type Workspace } from '.
 import { ideaContent, maxImageBytes } from './ideas.js';
 import { projectChanges } from './projects.js';
 import { ServiceMaintenance } from './maintenance.js';
+import { healthInsightSettings, interpretHealth } from './health-insight.js';
 import { ApnsSender } from './notifications.js';
 import { stringifySSEJson } from './sse-json.js';
 
@@ -255,6 +256,8 @@ export function createAPI(engine: Engine, auth: Auth, agents = discoverAgents) {
 
   // Health & proactive notifications
   app.get('/api/health', async c => c.json(await engine.proactive.status(c.get('device'))));
+  app.get('/api/health/insight', async c => c.json(await healthInsightSettings(engine, c.get('device'))));
+  app.post('/api/health/insight', async c => c.json(await interpretHealth(engine, c.get('device'), await c.req.json(), c.req.raw.signal)));
   app.put('/api/health/connection', async c => { await engine.proactive.connection(c.get('device'), (await c.req.json()).enabled); return c.json({ ok: true }); });
   app.post('/api/health/snapshot', async c => c.json(await engine.proactive.ingest(c.get('device'), await c.req.json())));
   app.put('/api/health/settings', async c => { await engine.proactive.saveSettings(c.get('device'), await c.req.json()); return c.json(await engine.proactive.status(c.get('device'))); });

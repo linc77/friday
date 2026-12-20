@@ -6,12 +6,19 @@ import UIKit
 #endif
 
 enum FridaySection: String, CaseIterable, Identifiable {
-    case chat = "对话", inbox = "笔记", settings = "设置"
+    case chat = "对话", inbox = "笔记"
+    #if os(iOS)
+    case health = "健康"
+    #endif
+    case settings = "设置"
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .chat: FridaySymbols.chat
         case .inbox: "scribble"
+        #if os(iOS)
+        case .health: "heart.text.square"
+        #endif
         case .settings: "gear"
         }
     }
@@ -122,6 +129,7 @@ public struct FridayRootView: View {
             if phase == .active {
                 let fromBackground = wasInBackground
                 wasInBackground = false
+                HealthCoach.shared.refreshIfNeeded()
                 Task { await HealthSync.shared.sync() }
                 Task { await store.handleSceneDidBecomeActive(fromBackground: fromBackground) }
             }
@@ -145,6 +153,16 @@ public struct FridayRootView: View {
         }
         #if os(iOS)
         .modifier(FridayMobileSoftTopEdge())
+        .onReceive(NotificationCenter.default.publisher(for: .fridayOpenHealth)) { _ in
+            UserDefaults.standard.removeObject(forKey: "friday.openHealth")
+            mobileTab = 2
+        }
+        .onAppear {
+            if UserDefaults.standard.bool(forKey: "friday.openHealth") {
+                UserDefaults.standard.removeObject(forKey: "friday.openHealth")
+                mobileTab = 2
+            }
+        }
         #endif
         .onOpenURL { url in
             guard url.scheme == "friday", url.host == "capture",
@@ -186,7 +204,7 @@ public struct FridayRootView: View {
                 settingsSection = .devices
                 navigation.section = .settings
                 #else
-                mobileTab = 2
+                mobileTab = 3
                 #endif
             }
             .buttonStyle(FridayButtonStyle(compact: true))
@@ -219,6 +237,9 @@ public struct FridayRootView: View {
             conversationView
             #endif
         case .inbox: inbox
+        #if os(iOS)
+        case .health: MobileHealthView(isSelected: mobileTab == 2)
+        #endif
         case .settings:
             #if os(macOS)
             FridaySettingsView(store: store, selection: $settingsSection)
@@ -369,9 +390,17 @@ private struct FridayMobileRootContent<Conversation: View, Inbox: View, Connecti
                 .tabItem { Label(friday: "笔记", systemImage: "scribble") }
                 .tag(1)
 
+            NavigationStack {
+                MobileHealthView(isSelected: mobileTab == 2)
+                    .fridayMobileHomeNavigation(hasComposer: false)
+                    .toolbar(.hidden, for: .navigationBar)
+            }
+                .tabItem { Label(friday: "健康", systemImage: FridaySection.health.icon) }
+                .tag(2)
+
             settingsTab
                 .tabItem { Label(friday: "设置", systemImage: "gear") }
-                .tag(2)
+                .tag(3)
         }
         .overlay(alignment: .bottom) {
             if voiceRecorder.isRecording {

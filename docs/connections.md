@@ -79,6 +79,8 @@ pnpm remote:stop
 
 ## 健康数据与通知
 
+iPhone 健康页的 HRV、压力估算与自评无需主机。本机模型可用时可在前台解读。主机模型解读需要当前健康来源设备、模型分析授权及手机单独确认。旧版主机缺少 `/api/health/insight` 时，手机提示升级，保留离线功能。解读与自评提醒使用本地通知，FridayPersonal 也可使用。
+
 健康摘要使用独立的 HealthKit 后台回调与本地待同步文件，经相同的已配对 HTTPS 主机地址上传；系统不保证后台采集准点。配置 APNs 的 Friday target 可以接收每日分享通知，点击进入健康对话。FridayPersonal 支持健康同步，但不含 APNs。新增健康链路尚待真机验收，配置见 README「健康与主动分享」。
 
 ## 参考

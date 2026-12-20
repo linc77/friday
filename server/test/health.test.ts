@@ -283,3 +283,46 @@ test('A stale agent tool invocation cannot overwrite a newer daily agreement', a
     assert.equal(state.hour, 10); assert.equal(state.focus, '用户刚修改的安排');
   } finally { await h.cleanup(); }
 });
+
+test('Private HRV interpretation only accepts a bounded summary from the consenting source, without a chat transcript', async () => {
+  const h = await setup();
+  try {
+    await h.enable(false);
+    const endpoint = '/api/health/insight';
+    const summary = {
+      kind: 'now', metric: 'RMSSD', ageMinutes: 3, latestMS: 42, referenceDays: 10, band: 'typical', sustained: false,
+      comparison: { matched: 0, feltStress: 0, evaluated: 0, baselineHits: 0, personalHits: 0 },
+      days: [{ date: '2026-10-18', medianHRV: 46, samples: 5, checkIns: 1, feltStress: 0 }],
+    };
+    const body = { consent: true, generation: 1, destination: '0'.repeat(64), language: 'zh-Hans', provider: h.faux.getModel().provider, model: h.faux.getModel().id, summary };
+    assert.equal((await h.call(endpoint)).status, 400);
+    assert.equal((await h.call(endpoint, body)).status, 400);
+    const settings = (await h.call('/api/health')).body.settings;
+    const accepted = (await h.call('/api/health/settings', { ...settings, modelConsent: true }, h.phone.token, 'PUT')).body;
+    const authorized = (await h.call(endpoint)).body;
+    assert.deepEqual(Object.keys(authorized).sort(), ['destination', 'generation', 'model', 'provider']);
+    body.destination = authorized.destination;
+    assert.equal((await h.call(endpoint, body)).status, 400);
+    body.generation = accepted.settings.generation;
+    const other = h.auth.pair(h.auth.createPairing().code, 'Other', 'other');
+    assert.equal((await h.call(endpoint, undefined, other.token)).status, 400);
+    assert.equal((await h.call(endpoint, body, other.token)).status, 400);
+    for (const patch of [{ consent: false }, { destination: '1'.repeat(64) }, { model: 'another' }, { summary: { ...summary, rawSamples: [20, 30] } },
+      { summary: { ...summary, metric: 'SDNN' } },
+      { summary: { ...summary, days: Array(8).fill(summary.days[0]) } }, { summary: { ...summary, feeling: 'free-form' } }]) {
+      assert.equal((await h.call(endpoint, { ...body, ...patch })).status, 400);
+    }
+    assert.equal(h.faux.state.callCount, 0);
+    h.faux.setResponses([ctx => {
+      assert.match(JSON.stringify(ctx), /RMSSD/);
+      assert.doesNotMatch(JSON.stringify(ctx), /7400|deviceId|save_idea|delegate_pi/);
+      return fauxAssistantMessage('这次读数在平时范围内。');
+    }]);
+    assert.deepEqual((await h.call(endpoint, body)).body, { text: '这次读数在平时范围内。' });
+    assert.equal(h.faux.state.callCount, 1);
+    assert.equal((await h.engine.snapshot()).tasks.length, 0);
+    assert.doesNotMatch(JSON.stringify((await h.call('/api/health')).body), /RMSSD/);
+    await h.call('/api/health/connection', { enabled: false }, h.phone.token, 'PUT');
+    assert.equal((await h.call(endpoint, body)).status, 400);
+  } finally { await h.cleanup(); }
+});
