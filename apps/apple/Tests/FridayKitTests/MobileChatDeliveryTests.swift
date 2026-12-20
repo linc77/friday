@@ -14,6 +14,22 @@ enum MobileChatDeliveryTests {
         // The stream may confirm before the POST completes.
         delivery.reconcile(with: [first])
         precondition(delivery.entries.isEmpty && !delivery.isSending)
+        func main(_ status: String, request: String) -> WorkItem {
+            WorkItem(id: "friday-main", title: "", prompt: "", projectId: nil, cwd: "", agent: "friday",
+                     mode: "auto", status: status, createdAt: "", updatedAt: "", durableId: nil,
+                     threadId: nil, turnId: nil, result: "", error: nil, events: [], approvals: [],
+                     lastRequestId: request)
+        }
+        for status in ["queued", "running"] {
+            let task = main(status, request: first.id)
+            precondition(!delivery.needsRefresh(id: first.id, main: task, receiptOnly: true))
+            precondition(delivery.needsRefresh(id: first.id, main: task, receiptOnly: false),
+                         "A confirmed user message still needs a fallback for the reply")
+        }
+        for status in ["completed", "failed", "cancelled", "waiting"] {
+            precondition(!delivery.needsRefresh(id: first.id, main: main(status, request: first.id), receiptOnly: false))
+        }
+        precondition(!delivery.needsRefresh(id: first.id, main: main("running", request: "next"), receiptOnly: false))
         let second = delivery.begin(text: "hello")!
         precondition(second.id != first.id)
         precondition(!delivery.finish(id: first.id, error: "late timeout"))
@@ -30,7 +46,9 @@ enum MobileChatDeliveryTests {
 
         let delayed = delivery.begin(text: "slow snapshot")!
         delivery.finish(id: delayed.id)
+        precondition(delivery.needsRefresh(id: delayed.id, main: nil, receiptOnly: true))
         delivery.syncDelayed(id: delayed.id)
+        precondition(delivery.needsRefresh(id: delayed.id, main: nil, receiptOnly: false))
         precondition(!delivery.isSending && delivery.retry(id: delayed.id) == nil)
         delivery.reconcile(with: [delayed])
         precondition(delivery.entries.isEmpty)

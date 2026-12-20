@@ -144,18 +144,22 @@ struct InboxView: View {
             }
             #else
             if creating || selected != nil {
-                IdeaDetailView(store: store, initial: selected, delegate: { idea in
-                    selected = nil; creating = false; delegate(idea)
-                }, close: { selected = nil; creating = false })
+                IdeaDetailView(store: store, initial: selected, delegate: delegate, close: {
+                    selected = nil
+                    creating = false
+                })
                 .id(selected?.id ?? "new")
+                .fridayPaneSurface(FridayTheme.surface)
+                .padding([.horizontal, .bottom], FridayTheme.windowEdgeInset)
             } else {
                 gallery
             }
             #endif
         }
-        .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
         #if os(macOS)
         .onDisappear { composer.close() }
+        #else
+        .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
         #endif
         .confirmationDialog(Text(friday: "删除这篇笔记？"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button(friday: "删除", role: .destructive) { if let idea = deleting { Task { _ = await store.deleteNote(idea); deleting = nil } } }
@@ -163,14 +167,11 @@ struct InboxView: View {
         }
     }
 
+    #if os(macOS)
     private var gallery: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                PageHeading(title: "把笔记放在这里", subtitle: "想法、日记和资料，都有一个自己的位置。")
-                HStack(spacing: 16) {
-                    Button(action: newNote) { FridaySymbolLabel(friday: hasDraft ? "继续草稿" : "新建笔记", systemImage: "square.and.pencil") }
-                        .buttonStyle(FridayButtonStyle(prominent: true)).fixedSize()
-                    Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
                     HStack(spacing: 10) {
                         FridaySymbolImage(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                         TextField(friday: "搜索笔记", text: $search).textFieldStyle(.plain)
@@ -178,15 +179,24 @@ struct InboxView: View {
                             Button { search = "" } label: { FridaySymbolImage(systemName: "xmark.circle.fill") }
                                 .buttonStyle(FridaySymbolButtonStyle()).accessibilityLabel(Text(friday: "清除搜索"))
                         }
-                    }.padding(12).fridayCard(radius: 12).frame(maxWidth: 380)
+                    }
+                    .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 40)
+                    .fridayFloatingSurface()
+                    Button(action: newNote) {
+                        FridaySymbolLabel(friday: hasDraft ? "继续草稿" : "新建笔记", systemImage: "square.and.pencil")
+                            .labelStyle(.iconOnly)
+                            .font(.system(size: 16))
+                            .frame(width: 40, height: 40)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(FridaySymbolButtonStyle())
+                    .fridayFloatingSurface()
+                    .help(Text(fridayString: hasDraft ? "继续草稿" : "新建笔记"))
+                    .contextMenu {
+                        Button(friday: "在独立窗口中撰写笔记") { composer.show(store: store, delegate: delegate) }
+                    }
                 }
-                HStack {
-                    Text(friday: "所有笔记").font(.subheadline.weight(.semibold))
-                    Text("\(filtered.count)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
-                    Spacer()
-                    Text(friday: "最近修改").font(.caption).foregroundStyle(.secondary)
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240, maximum: 350), spacing: 20, alignment: .top)], alignment: .leading, spacing: 20) {
+                LazyVStack(spacing: 12) {
                     ForEach(filtered) { idea in
                         Button { selected = idea } label: { IdeaCardView(store: store, idea: idea) }
                             .buttonStyle(FridaySymbolButtonStyle())
@@ -200,10 +210,14 @@ struct InboxView: View {
                 }
                 if filtered.isEmpty {
                     EmptyPanel(icon: search.isEmpty ? "scribble" : "magnifyingglass", title: search.isEmpty ? "为下一个念头留个位置" : "没有找到笔记", subtitle: search.isEmpty ? "记下今天，保存图片和链接，慢慢积累自己的资料。" : "试试标题或正文中的其他词。")
+                        .frame(maxWidth: 420)
+                        .fridayPaneSurface(FridayTheme.surface)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 36)
                 }
             }
-            .padding(28).frame(maxWidth: 1140).frame(maxWidth: .infinity)
-            #if os(macOS)
+            .padding(.horizontal, FridayTheme.windowEdgeInset).padding(.bottom, 20)
+            .frame(maxWidth: .infinity)
             .background(NotePullScrollGesture { distance in
                 if distance == 0 { withAnimation(motion) { pullDistance = 0 } }
                 else { pullDistance = distance }
@@ -211,13 +225,7 @@ struct InboxView: View {
                 pullDistance = 0
                 newNote()
             })
-            #endif
         }
-        #if os(iOS)
-
-        .fridayMobileHomeNavigation()
-        #endif
-        #if os(macOS)
         .offset(y: reduceMotion ? 0 : pullReveal)
         .overlay(alignment: .top) { pullHint }
         .clipped()
@@ -225,12 +233,18 @@ struct InboxView: View {
             if phase != .active { pullDistance = 0 }
         }
         .onDisappear { pullDistance = 0 }
-        #endif
     }
+    #endif
 
     private func newNote() {
         #if os(macOS)
-        composer.show(store: store, delegate: delegate)
+        // Never edit the same new-note draft in two windows at once.
+        if let window = composer.window {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        selected = nil
+        creating = true
         #else
         selected = nil
         creating = true
@@ -266,18 +280,19 @@ struct InboxView: View {
     #endif
 }
 
+#if os(macOS)
 private struct IdeaCardView: View {
     @Bindable var store: FridayStore
     let idea: Idea
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(idea.displayTitle).font(.title3.weight(.semibold)).lineLimit(2)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(idea.displayTitle).font(.headline).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Divider().opacity(0.5)
             if let image = idea.images?.first { IdeaImageView(store: store, image: image, thumbnail: true).allowsHitTesting(false) }
-            Text(idea.preview).font(.callout).foregroundStyle(.secondary).lineSpacing(4).lineLimit(idea.images?.isEmpty == false ? 3 : 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Spacer(minLength: 4)
+            if !idea.preview.isEmpty {
+                Text(idea.preview).font(.callout).foregroundStyle(.secondary).lineSpacing(3).lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack(spacing: 6) {
                 if store.outbox.contains(where: { $0.id == idea.id }) {
                     FridaySymbolLabel(friday: "待同步", systemImage: "clock")
@@ -290,10 +305,12 @@ private struct IdeaCardView: View {
                 if idea.taskId != nil { FridaySymbolImage(systemName: FridaySymbols.chat).accessibilityLabel(Text(friday: "已交给 Friday")) }
             }.font(.caption).foregroundStyle(.tertiary)
         }
-        .padding(22).frame(maxWidth: .infinity).frame(height: 310, alignment: .topLeading)
-        .contentShape(RoundedRectangle(cornerRadius: FridayTheme.cornerRadius)).fridayCard()
+        .padding(18).frame(maxWidth: .infinity, alignment: .topLeading)
+        .contentShape(RoundedRectangle(cornerRadius: FridayTheme.cornerRadius))
+        .fridayPaneSurface(FridayTheme.surface)
     }
 }
+#endif
 
 private struct IdeaDraft: Codable, Equatable {
     var id: String
@@ -506,7 +523,7 @@ struct IdeaDetailView: View {
                 }
                     .buttonStyle(FridayButtonStyle(compact: true)).disabled(pending || (!store.connected && current.taskId == nil) || store.delegatingIdeas.contains(current.id))
             }
-            if hasChanges || pending {
+            if toggleFullScreen != nil && (hasChanges || pending) {
                 Text(friday: "已保存在本机，待同步")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -635,14 +652,15 @@ struct IdeaDetailView: View {
         #if os(iOS)
         .title2.weight(.semibold)
         #else
-        .largeTitle.weight(.semibold)
+        toggleFullScreen == nil ? .title2.weight(.semibold) : .largeTitle.weight(.semibold)
         #endif
     }
     private var editorInsets: EdgeInsets {
         #if os(iOS)
         EdgeInsets(top: 12, leading: 24, bottom: 8, trailing: 24)
         #else
-        EdgeInsets(top: 28, leading: 28, bottom: 28, trailing: 28)
+        let inset: CGFloat = toggleFullScreen == nil ? 20 : 28
+        return EdgeInsets(top: inset, leading: inset, bottom: inset, trailing: inset)
         #endif
     }
 

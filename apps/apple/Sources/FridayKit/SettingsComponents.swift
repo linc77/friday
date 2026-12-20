@@ -26,8 +26,8 @@ struct SettingsPage<Content: View>: View {
             }
             .frame(maxWidth: contentWidth, alignment: .leading)
             #if os(macOS)
-            .padding(.horizontal, 36)
-            .padding(.top, 52)
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
             #else
             .padding(.horizontal, 20)
             .padding(.top, 24)
@@ -36,9 +36,7 @@ struct SettingsPage<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .top)
         }
         .foregroundStyle(FridayTheme.foreground)
-        #if os(macOS)
-        .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
-        #else
+        #if os(iOS)
         .background { FridayChatBackgroundView(fallback: FridayTheme.surface).ignoresSafeArea() }
         #endif
     }
@@ -49,7 +47,7 @@ struct SettingsGroup<Content: View>: View {
     private let content: Content
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var colorScheme
-    @FridayPreference(FridayPreferenceKeys.chatBackground) private var chatBackground: FridayChatBackground = .morningMist
+    @FridayPreference(FridayPreferenceKeys.chatBackground) private var chatBackground: FridayChatBackground = .defaultBackground
 
     init(_ title: String, @ViewBuilder content: () -> Content) {
         self.title = title
@@ -109,32 +107,34 @@ struct SettingsRow<Control: View>: View {
         self.control = control()
     }
 
-    private var layout: AnyLayout {
-        #if os(macOS)
-        AnyLayout(HStackLayout(alignment: .center, spacing: 20))
-        #else
-        AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-        #endif
-    }
-
     var body: some View {
-        layout {
+        VStack(alignment: .leading, spacing: 12) {
+            #if os(macOS)
+            // Give the help text the entire sidebar width below wide pickers and fields.
+            HStack(spacing: 12) {
+                title.font(FridayTheme.interfaceFont)
+                    .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+                control.controlSize(.regular)
+            }
+            detailText
+            #else
             VStack(alignment: .leading, spacing: 4) {
                 title.font(FridayTheme.interfaceFont)
-                if let detail {
-                    Text(fridayString: detail).font(.system(size: 12)).foregroundStyle(FridayTheme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                detailText
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            #if os(macOS)
-            control.controlSize(.regular)
-            #else
             control.controlSize(.small)
             #endif
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+    }
+
+    @ViewBuilder private var detailText: some View {
+        if let detail {
+            Text(fridayString: detail).font(.system(size: 12)).foregroundStyle(FridayTheme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

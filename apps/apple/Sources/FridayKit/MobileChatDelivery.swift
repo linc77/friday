@@ -27,6 +27,15 @@ struct MobileChatDelivery {
 
     var isSending: Bool { progressLabel != nil }
 
+    // A user bubble can be confirmed well before the final assistant patch.
+    func needsRefresh(id: String, main: WorkItem?, receiptOnly: Bool) -> Bool {
+        if let entry = entries.first(where: { $0.message.id == id }) {
+            return entry.status == .accepted || entry.status == .waitingForSync
+        }
+        guard !receiptOnly, let main, main.lastRequestId == id else { return false }
+        return main.status == "queued" || main.status == "running"
+    }
+
     mutating func begin(text: String) -> ChatMessage? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isSending, !trimmed.isEmpty else { return nil }

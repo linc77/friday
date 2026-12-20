@@ -117,7 +117,9 @@ struct HealthSettingsView: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+        #if os(iOS)
         .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
+        #endif
         .navigationTitle(Text(friday: "健康与主动分享"))
         .task { await load() }
     }

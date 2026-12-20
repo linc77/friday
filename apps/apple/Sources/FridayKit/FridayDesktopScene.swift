@@ -16,6 +16,7 @@ public struct FridayDesktopScene: Scene {
             FridayRootView(store: store, navigation: navigation)
         }
         .defaultSize(width: 1120, height: 760)
+        .windowResizability(.contentMinSize)
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .commands {

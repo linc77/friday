@@ -36,15 +36,11 @@ enum FridayTheme {
         #endif
     }
     #if os(macOS)
-    static let sidebarWidth: CGFloat = 60
     static let trafficLightSize: CGFloat = 13.2
     static let trafficLightSpacing: CGFloat = 4
-    static let sidebarTopInset: CGFloat = 40
-    static let windowEdgeInset: CGFloat = 5
-    static let windowDragHeight: CGFloat = 44
-    static let sidebarButtonSize: CGFloat = 32
-    static let sidebarIconSize: CGFloat = 17
-    static let sidebarCornerRadius: CGFloat = 8
+    static let trafficLightGroupWidth = 3 * trafficLightSize + 2 * trafficLightSpacing
+    static let windowEdgeInset: CGFloat = 14
+    static let desktopToolbarHeight: CGFloat = 64
     #endif
 
     static var canvas: Color {
@@ -215,14 +211,11 @@ private struct FridayFloatingSurface: ViewModifier {
 }
 
 extension View {
-    /// Independent macOS panes expose the shared window material in their gutters.
-    @ViewBuilder func fridayPaneSurface(_ background: Color = FridayTheme.canvas, isContainer: Bool = false) -> some View {
-        #if os(macOS)
-        modifier(FridayReadingSurface(background: background, isContainer: isContainer))
-        #else
-        self
-        #endif
+    #if os(macOS)
+    func fridayPaneSurface(_ background: Color = FridayTheme.canvas) -> some View {
+        modifier(FridayReadingSurface(background: background))
     }
+    #endif
 
     func fridayCard(radius: CGFloat = FridayTheme.cornerRadius, highlighted: Bool = false) -> some View {
         modifier(FridayCard(radius: radius, highlighted: highlighted))
@@ -234,54 +227,20 @@ extension View {
 }
 
 #if os(macOS)
-/// One continuous native material behind the rail and window edges.
-struct FridayWindowBackground: View {
-    var configuresWindow = true
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        FridayWindowVisualEffect(configuresWindow: configuresWindow)
-            .overlay {
-                if reduceTransparency || contrast == .increased {
-                    if FridayTheme.isMidnight {
-                        FridayTheme.sidebarBackground
-                    } else {
-                        Color(nsColor: .windowBackgroundColor)
-                    }
-                } else if FridayTheme.isMidnight {
-                    // Tint the native material without hiding its backdrop blur.
-                    FridayTheme.sidebarBackground.opacity(0.80)
-                }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
+/// Configure the window without compositing an additional desktop blur behind the wallpaper.
+struct FridayWindowConfiguration: NSViewRepresentable {
+    func makeNSView(context: Context) -> FridayWindowConfigurationView { FridayWindowConfigurationView() }
+    func updateNSView(_ view: FridayWindowConfigurationView, context: Context) {}
 }
 
-private struct FridayWindowVisualEffect: NSViewRepresentable {
-    let configuresWindow: Bool
-
-    func makeNSView(context: Context) -> FridayWindowEffectView {
-        let view = FridayWindowEffectView()
-        view.configuresWindow = configuresWindow
-        view.material = .sidebar
-        view.blendingMode = .behindWindow
-        view.state = .followsWindowActiveState
-        return view
-    }
-
-    func updateNSView(_ nsView: FridayWindowEffectView, context: Context) {
-        nsView.configuresWindow = configuresWindow
-    }
-}
-
-private final class FridayWindowEffectView: NSVisualEffectView {
-    var configuresWindow = true
+final class FridayWindowConfigurationView: NSView {
     private var buttonLayoutScheduled = false
 
+    // This window-sized background view only configures AppKit. Leave clicks to the content.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if configuresWindow, let window {
+        if let window {
             NotificationCenter.default.removeObserver(self, name: nil, object: window)
         }
         super.viewWillMove(toWindow: newWindow)
@@ -289,32 +248,14 @@ private final class FridayWindowEffectView: NSVisualEffectView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard configuresWindow else { return }
         guard let window else { return }
-        if #available(macOS 15.0, *), window.styleMask.contains(.titled) {
-            // Changing the style rebuilds AppKit's frame view. Wait until the
-            // current attachment finishes, then let viewDidMoveToWindow configure it.
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard let window, window.styleMask.contains(.titled) else { return }
-                window.styleMask.remove(.titled)
-                window.isMovableByWindowBackground = true
-                window.collectionBehavior.insert(.fullScreenPrimary)
-                self?.scheduleWindowButtonLayout()
-            }
-        }
-        if window.styleMask.contains(.titled) {
-            window.styleMask.insert(.fullSizeContentView)
-        } else {
-            window.styleMask.formUnion([.closable, .miniaturizable, .resizable])
-            window.collectionBehavior.insert(.fullScreenPrimary)
-        }
-        // Keep the workspace name in the window list without adding a title to the custom rail.
+        // Keep the scene's native frame for edge resizing and key-window focus.
+        // Extend the wallpaper under the title bar without replacing that frame.
+        window.styleMask.insert(.fullSizeContentView)
+        window.isMovableByWindowBackground = false
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
-        window.backgroundColor = .clear
-        window.isOpaque = false
-        // WindowServer's shadow can include a thin rim even on borderless windows.
         window.hasShadow = false
         for name in [NSWindow.didResizeNotification, NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(scheduleWindowButtonLayout), name: name, object: window)
@@ -328,7 +269,7 @@ private final class FridayWindowEffectView: NSVisualEffectView {
     }
 
     @objc private func scheduleWindowButtonLayout() {
-        guard configuresWindow, !buttonLayoutScheduled else { return }
+        guard !buttonLayoutScheduled else { return }
         buttonLayoutScheduled = true
         // AppKit positions the title-bar buttons during its own layout pass first.
         DispatchQueue.main.async { [weak self] in
@@ -341,64 +282,45 @@ private final class FridayWindowEffectView: NSVisualEffectView {
     private func layoutWindowButtons() {
         guard let window else { return }
         if window.hasShadow { window.hasShadow = false }
-        if !window.styleMask.contains(.titled) {
-            // Plain windows have no system rim; clip their content instead of
-            // drawing a replacement border. Keep full-screen corners square.
-            window.contentView?.wantsLayer = true
-            window.contentView?.layer?.cornerRadius = window.styleMask.contains(.fullScreen) ? 0 : 14
-            window.contentView?.layer?.cornerCurve = .continuous
-            window.contentView?.layer?.masksToBounds = true
-            return
-        }
         guard !window.styleMask.contains(.fullScreen) else { return }
         let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
             .compactMap { window.standardWindowButton($0) }
         guard buttons.count == 3, let container = buttons.first?.superview,
               buttons.allSatisfy({ $0.superview === container }) else { return }
 
-        // Keep the native buttons and actions while compacting their size and spacing.
+        // Keep AppKit's controls and actions aligned with the space reserved by the toolbar.
         let size = FridayTheme.trafficLightSize
-        let groupWidth = size * CGFloat(buttons.count)
-            + FridayTheme.trafficLightSpacing * CGFloat(buttons.count - 1)
-        let center = container.convert(NSPoint(x: FridayTheme.sidebarWidth / 2, y: 0), from: nil).x
-        var x = center - groupWidth / 2
+        var x = container.convert(NSPoint(x: FridayTheme.windowEdgeInset, y: 0), from: nil).x
         for button in buttons {
             if button.controlSize != .regular { button.controlSize = .regular }
             let frame = NSRect(x: x, y: button.frame.midY - size / 2, width: size, height: size)
-            if button.frame != frame {
-                button.frame = frame
-            }
-            // Scale the native 14-point artwork to the requested fractional size.
+            if button.frame != frame { button.frame = frame }
             let drawingBounds = NSRect(x: 0, y: 0, width: 14, height: 14)
-            if button.bounds != drawingBounds {
-                button.bounds = drawingBounds
-            }
+            if button.bounds != drawingBounds { button.bounds = drawingBounds }
             x += size + FridayTheme.trafficLightSpacing
         }
     }
 }
 
-/// Keep text on a quiet surface, inset into the translucent window chrome.
-struct FridayReadingSurface: ViewModifier {
-    var background: Color = FridayTheme.canvas
-    var isContainer = false
+/// Keep long-form text legible while the window wallpaper shows through the gutters.
+private struct FridayReadingSurface: ViewModifier {
+    let background: Color
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
-        if isContainer {
-            content
-        } else {
-            content
-                .background(background)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay {
-                    if contrast == .increased {
-                        RoundedRectangle(cornerRadius: 14)
-                            .strokeBorder(.primary.opacity(0.25), lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
+        let shape = RoundedRectangle(cornerRadius: FridayTheme.cornerRadius, style: .continuous)
+        content
+            .clipShape(shape)
+            .background {
+                shape.fill(background.opacity(reduceTransparency || contrast == .increased ? 1 : 0.93))
+                    .shadow(color: .black.opacity(0.08), radius: 9, y: 3)
+            }
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(.primary.opacity(0.25), lineWidth: 1).allowsHitTesting(false)
                 }
-        }
+            }
     }
 }
 

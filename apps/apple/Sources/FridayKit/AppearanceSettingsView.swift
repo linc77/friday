@@ -53,7 +53,7 @@ struct AppearanceSettingsView: View {
 }
 
 private struct ChatBackgroundSettings: View {
-    @FridayPreference(FridayPreferenceKeys.chatBackground) private var chatBackground: FridayChatBackground = .morningMist
+    @FridayPreference(FridayPreferenceKeys.chatBackground) private var chatBackground: FridayChatBackground = .defaultBackground
     @Environment(\.colorScheme) private var colorScheme
 
     private var isDark: Bool {
@@ -142,12 +142,16 @@ private struct ChatBackgroundPreview: View {
     }
 
     private var userBubbleFill: Color {
+        #if os(macOS)
+        return option.userBubbleFill(isDark: isDark)
+        #else
         if option.hasWallpaper {
             return isDark
                 ? Color(red: 0.22, green: 0.31, blue: 0.48).opacity(0.92)
                 : Color(red: 0.84, green: 0.91, blue: 1.0).opacity(0.92)
         }
         return FridayTheme.accent.opacity(0.14)
+        #endif
     }
 }
 

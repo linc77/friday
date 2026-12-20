@@ -43,7 +43,10 @@ struct ProjectsView: View {
                     }
                 }
             }.padding(28).frame(maxWidth: 960).frame(maxWidth: .infinity)
-        }.background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
+        }
+        #if os(iOS)
+        .background { FridayChatBackgroundView(fallback: FridayTheme.canvas).ignoresSafeArea() }
+        #endif
         .sheet(isPresented: $adding) { ProjectEditor(store: store, project: nil).environment(\.locale, locale) }
         .sheet(item: $editing) { ProjectEditor(store: store, project: $0).environment(\.locale, locale) }
     }
