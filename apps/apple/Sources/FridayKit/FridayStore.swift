@@ -338,9 +338,12 @@ final class FridayStore {
                         } else if line.hasPrefix("data:") {
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                             guard let data = payload.data(using: .utf8) else { continue }
+                            // A fallback GET can finish ahead of queued events on a slow stream.
                             if eventName == "patch", let patch = try? decoder.decode(WorkspacePatch.self, from: data) {
+                                if patch.serviceId == serviceId && patch.revision < revision { continue }
                                 applyPatch(patch)
                             } else if eventName == "snapshot", let state = try? decoder.decode(Snapshot.self, from: data) {
+                                if state.serviceId == serviceId && state.revision < revision { continue }
                                 apply(state)
                                 cachedETag = nil
                                 ClientSnapshotCache.shared.save(data, etag: nil, server: connection.server, token: connection.token)
@@ -602,18 +605,25 @@ final class FridayStore {
             guard identity == connectionIdentity else { return }
             do {
                 _ = try await postMainMessage(text: message.text, requestId: message.id)
+                guard identity == connectionIdentity else { return }
+                mobileDelivery.finish(id: message.id)
             } catch {
-                mobileDelivery.finish(id: message.id, error: error.localizedDescription)
-                return
+                guard identity == connectionIdentity else { return }
+                // An earlier stream acknowledgement wins over a late HTTP timeout.
+                if mobileDelivery.finish(id: message.id, error: error.localizedDescription) { return }
             }
-            guard mobileDelivery.finish(id: message.id) else { return }
-            // Give the 200 ms event stream two ticks before fetching a full snapshot.
-            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            guard identity == connectionIdentity,
-                  mobileDelivery.entries.contains(where: { $0.message.id == message.id }) else { return }
-            await refresh()
-            // Keep the receipt without indefinitely disabling the composer on sync failure.
-            mobileDelivery.syncDelayed(id: message.id)
+            // Check the receipt first, then recover a missed reply without repeating the POST.
+            for (attempt, delay) in [400, 2000, 4000, 8000, 16000].enumerated() {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard identity == connectionIdentity else { return }
+                if !mobileDelivery.needsRefresh(id: message.id, main: mainConversation, receiptOnly: attempt == 0) {
+                    if attempt == 0 { continue }
+                    return
+                }
+                await refresh()
+                guard identity == connectionIdentity else { return }
+                mobileDelivery.syncDelayed(id: message.id)
+            }
         }
     }
     #endif
